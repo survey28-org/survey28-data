@@ -1,0 +1,15 @@
+{
+  "name": "survey28-data",
+  "main": "api/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "placement": { "region": "aws:us-east-1" },
+  "routes": [
+    { "pattern": "api.survey28.org", "custom_domain": true },
+    { "pattern": "data.survey28.org", "custom_domain": true }
+  ],
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "fe56897583bc458da16934c70aa1eb63" }],
+  "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "survey28-releases" }]
+}

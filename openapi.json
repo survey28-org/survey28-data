@@ -1,0 +1,545 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Survey 28 Data",
+    "version": "1.0.0",
+    "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. For bulk analysis use the dataset's `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL; following it preserves the filters and position, not a snapshot."
+  },
+  "servers": [{ "url": "https://api.survey28.org" }],
+  "security": [],
+  "tags": [
+    { "name": "Catalog", "description": "Discover current datasets, provenance and release history." },
+    { "name": "Observations", "description": "Query regional evidence by dataset or WGS84 area." },
+    { "name": "Downloads", "description": "Retrieve immutable GeoParquet on data.survey28.org." },
+    { "name": "API", "description": "Machine-readable service contract." }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "tags": ["API"], "operationId": "getService", "summary": "Discover the current API and example requests",
+        "responses": { "200": { "$ref": "#/components/responses/Discovery" }, "400": { "$ref": "#/components/responses/Invalid" } }
+      },
+      "head": {
+        "tags": ["API"], "operationId": "headService", "summary": "Check API discovery",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" } }
+      },
+      "options": {
+        "tags": ["API"], "operationId": "optionsService", "summary": "Preflight API discovery",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1": {
+      "get": {
+        "tags": ["API"], "operationId": "getV1Service", "summary": "Discover version 1 endpoints and usage",
+        "responses": { "200": { "$ref": "#/components/responses/Discovery" }, "400": { "$ref": "#/components/responses/Invalid" } }
+      },
+      "head": {
+        "tags": ["API"], "operationId": "headV1Service", "summary": "Check version 1 discovery",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" } }
+      },
+      "options": {
+        "tags": ["API"], "operationId": "optionsV1Service", "summary": "Preflight version 1 discovery",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/facets": {
+      "get": {
+        "tags": ["Catalog"],
+        "operationId": "getFacets",
+        "summary": "List available filters and count current datasets",
+        "description": "No query parameters. Use a returned topic or region verbatim when filtering the catalog. Subtract `indexed` from `total` to count metadata-only entries.",
+        "responses": {
+          "200": {
+            "description": "Current catalog, counting each dataset once, not once per release or observation.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Facets" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Catalog"], "operationId": "headFacets", "summary": "Check catalog filter availability",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Catalog"], "operationId": "optionsFacets", "summary": "Preflight a filter lookup",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/datasets": {
+      "parameters": [
+        {
+          "name": "q", "in": "query",
+          "description": "Case-insensitive literal substring of title, description or publisher. Percent and underscore are not wildcards.",
+          "schema": { "$ref": "#/components/schemas/SearchText" }, "example": "drill"
+        },
+        {
+          "name": "topic", "in": "query",
+          "description": "Exact topic, ignoring case. See /v1/facets.",
+          "schema": { "$ref": "#/components/schemas/SearchText" }
+        },
+        {
+          "name": "region", "in": "query",
+          "description": "Exact region, ignoring case. See /v1/facets.",
+          "schema": { "$ref": "#/components/schemas/SearchText" }
+        },
+        {
+          "name": "indexed", "in": "query",
+          "description": "Use true for regional observations with a download, false for publisher pointers only. Omit for both. Only lowercase true and false are accepted.",
+          "schema": { "type": "boolean" }, "example": true
+        },
+        { "$ref": "#/components/parameters/Limit" },
+        { "$ref": "#/components/parameters/Cursor" }
+      ],
+      "get": {
+        "tags": ["Catalog"],
+        "operationId": "listDatasets",
+        "summary": "Find current datasets by text, topic, region or availability",
+        "description": "One current release per dataset, sorted by ascending ID. For example, `GET /v1/datasets?indexed=true&q=drill&limit=2`.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/DatasetPage" },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Catalog"], "operationId": "headDatasets", "summary": "Check a catalog query",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Catalog"], "operationId": "optionsDatasets", "summary": "Preflight catalog search",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/datasets/{id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/Id" },
+        { "$ref": "#/components/parameters/Release" }
+      ],
+      "get": {
+        "tags": ["Catalog"],
+        "operationId": "getDataset",
+        "summary": "Inspect the current or a pinned release",
+        "description": "Returns the dataset directly, not a page. To pin a lookup, copy `release` from a catalog result or from [release history](https://api.survey28.org/v1/datasets/nt-drilling/releases).",
+        "responses": {
+          "200": {
+            "description": "Release-specific metadata, attribution, field dictionary and availability.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Dataset" } } },
+            "links": {
+              "History": { "operationId": "listReleases", "parameters": { "id": "$response.body#/id" } },
+              "PinnedObservations": {
+                "operationId": "listObservations",
+                "parameters": { "dataset": "$response.body#/id", "release": "$response.body#/release" },
+                "description": "Use when count is positive. Metadata-only releases return an empty page."
+              },
+              "GeoParquet": {
+                "operationId": "downloadRelease",
+                "parameters": { "id": "$response.body#/id", "release": "$response.body#/release" },
+                "description": "Only when download is not null. Prefer the exact returned URL."
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Catalog"], "operationId": "headDataset", "summary": "Check whether a release exists",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "404": { "$ref": "#/components/responses/HeadMissing" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Catalog"], "operationId": "optionsDataset", "summary": "Preflight a dataset lookup",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/datasets/{id}/releases": {
+      "parameters": [
+        { "$ref": "#/components/parameters/Id" },
+        { "$ref": "#/components/parameters/Limit" },
+        { "$ref": "#/components/parameters/Cursor" }
+      ],
+      "get": {
+        "tags": ["Catalog"],
+        "operationId": "listReleases",
+        "summary": "List current and previous releases of a dataset",
+        "description": "Newest retrieval first, breaking ties by descending release ID. To identify the current release, read the dataset without a release parameter.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/DatasetPage" },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Catalog"], "operationId": "headReleases", "summary": "Check release history availability",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "404": { "$ref": "#/components/responses/HeadMissing" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Catalog"], "operationId": "optionsReleases", "summary": "Preflight a release history query",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/observations": {
+      "parameters": [
+        {
+          "name": "dataset", "in": "query",
+          "description": "Restrict to one dataset. Required when release is supplied or neither spatial filter is present.",
+          "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"
+        },
+        { "$ref": "#/components/parameters/Release" },
+        {
+          "name": "bbox", "in": "query", "style": "form", "explode": false,
+          "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near. [Try a Pacific EMAG2 query](https://api.survey28.org/v1/observations?dataset=emag2&bbox=177,-40,-177,0&limit=3).",
+          "schema": { "$ref": "#/components/schemas/Box" },
+          "examples": {
+            "australia": { "summary": "Broad Australian extent", "value": [110, -45, 155, -10] },
+            "dateline": { "summary": "Wrap around the Pacific antimeridian", "value": [177, -40, -177, 0] }
+          }
+        },
+        {
+          "name": "near", "in": "query", "style": "form", "explode": false,
+          "description": "WGS84 longitude,latitude. Select bins within radius_km of the point, measured to the bin itself, not its center. Do not combine with bbox.",
+          "schema": {
+            "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" },
+            "prefixItems": [{ "$ref": "#/components/schemas/Longitude" }, { "$ref": "#/components/schemas/Latitude" }]
+          }
+        },
+        {
+          "name": "radius_km", "in": "query", "description": "Search distance in kilometres. Only valid with near.",
+          "schema": { "type": "number", "exclusiveMinimum": 0, "maximum": 500, "default": 50 }
+        },
+        { "$ref": "#/components/parameters/Limit" },
+        { "$ref": "#/components/parameters/Cursor" }
+      ],
+      "get": {
+        "tags": ["Observations"],
+        "operationId": "listObservations",
+        "summary": "Find regional bins by dataset, bounding box or distance",
+        "description": "Supply dataset, bbox or near. A dataset can be combined with one spatial filter. Without dataset a spatial search spans current releases. Use release only with dataset. Ordered by dataset then observation ID, both ascending, not by distance. For a reproducible query, obtain the release from the dataset first.\n\n```js\nconst base = 'https://api.survey28.org/v1';\nconst { id, release } = await fetch(`${base}/datasets/nt-drilling`).then(r => r.json());\nconst params = new URLSearchParams({ dataset: id, release, limit: '1' });\nconst { data: [bin] } = await fetch(`${base}/observations?${params}`).then(r => r.json());\nconst [w, s, e, n] = bin.bbox;\nparams.set('near', [(w + e) / 2, (s + n) / 2].join(','));\nparams.set('radius_km', '100');\nparams.set('limit', '5');\nconst nearby = await fetch(`${base}/observations?${params}`).then(r => r.json());\n```",
+        "responses": {
+          "200": {
+            "description": "A page of regional observations. No matching observations, including for metadata-only sources, produces an empty data array and null next.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ObservationPage" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Observations"], "operationId": "headObservations", "summary": "Check an observation query",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Observations"], "operationId": "optionsObservations", "summary": "Preflight a regional search",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/{id}/{release}.parquet": {
+      "servers": [{ "url": "https://data.survey28.org" }],
+      "parameters": [
+        { "$ref": "#/components/parameters/Id" },
+        { "name": "release", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Release" } },
+        { "name": "If-None-Match", "in": "header", "description": "Return 304 when the object matches a supplied entity tag.", "schema": { "type": "string" } },
+        { "name": "If-Match", "in": "header", "description": "Require a matching strong entity tag.", "schema": { "type": "string" } },
+        { "name": "If-Modified-Since", "in": "header", "description": "HTTP date for cache revalidation.", "schema": { "type": "string" } },
+        { "name": "If-Unmodified-Since", "in": "header", "description": "Require that the object has not changed since this HTTP date.", "schema": { "type": "string" } }
+      ],
+      "get": {
+        "tags": ["Downloads"],
+        "operationId": "downloadRelease",
+        "summary": "Read a complete GeoParquet file or a single byte range",
+        "description": "Use the absolute `download` URL returned in dataset metadata. GeoParquet 1.1 stores each bin as a WKB polygon in `geometry`, with columns `id`, `west`, `south`, `east`, `north` and one column per documented property. To inspect the Parquet signature without fetching the whole file, use `Range: bytes=0-3`. The last eight bytes (`bytes=-8`) contain the footer length and trailing signature. Multiple ranges are not supported. Neither a partial read nor an ETag verifies the full-file SHA-256.",
+        "parameters": [
+          {
+            "name": "Range", "in": "header", "description": "One inclusive byte interval, open-ended interval or suffix.", "schema": { "type": "string" },
+            "examples": { "signature": { "value": "bytes=0-3" }, "footer": { "value": "bytes=-8" }, "resume": { "value": "bytes=1024-" } }
+          },
+          { "name": "If-Range", "in": "header", "description": "Honor Range only if the supplied strong ETag or HTTP date matches; otherwise return the complete file.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Complete GeoParquet file.",
+            "headers": {
+              "Accept-Ranges": { "$ref": "#/components/headers/AcceptRanges" }, "Content-Length": { "$ref": "#/components/headers/ContentLength" },
+              "ETag": { "$ref": "#/components/headers/ETag" }, "Last-Modified": { "$ref": "#/components/headers/LastModified" }, "Repr-Digest": { "$ref": "#/components/headers/ReprDigest" }
+            },
+            "content": { "application/vnd.apache.parquet": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "206": {
+            "description": "Requested part of the file. Content-Length is the number of bytes in this response.",
+            "headers": {
+              "Accept-Ranges": { "$ref": "#/components/headers/AcceptRanges" }, "Content-Length": { "$ref": "#/components/headers/ContentLength" },
+              "Content-Range": { "description": "Inclusive range and full size: bytes start-end/size.", "schema": { "type": "string", "pattern": "^bytes [0-9]+-[0-9]+/[0-9]+$" } },
+              "ETag": { "$ref": "#/components/headers/ETag" }, "Last-Modified": { "$ref": "#/components/headers/LastModified" }, "Repr-Digest": { "$ref": "#/components/headers/ReprDigest" }
+            },
+            "content": { "application/vnd.apache.parquet": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "412": { "$ref": "#/components/responses/Precondition" },
+          "416": {
+            "description": "range_not_satisfiable: the requested range cannot be served.",
+            "headers": { "Content-Range": { "description": "Total object size: bytes */size.", "schema": { "type": "string", "pattern": "^bytes \\*/[0-9]+$" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Downloads"], "operationId": "headRelease", "summary": "Check file length and validators without reading the file",
+        "responses": {
+          "200": {
+            "description": "Headers for the complete file. Compare Content-Length with the release's bytes field.",
+            "headers": {
+              "Accept-Ranges": { "$ref": "#/components/headers/AcceptRanges" }, "Content-Length": { "$ref": "#/components/headers/ContentLength" },
+              "ETag": { "$ref": "#/components/headers/ETag" }, "Last-Modified": { "$ref": "#/components/headers/LastModified" }, "Repr-Digest": { "$ref": "#/components/headers/ReprDigest" }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "404": { "$ref": "#/components/responses/HeadMissing" },
+          "412": { "description": "Object precondition failed. No body." },
+          "503": { "$ref": "#/components/responses/HeadUnavailable" }
+        }
+      },
+      "options": {
+        "tags": ["Downloads"], "operationId": "optionsRelease", "summary": "Preflight a file read or Range request",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": ["API"], "operationId": "getOpenApi", "summary": "Read this OpenAPI document",
+        "responses": {
+          "200": {
+            "description": "Survey 28 Data API definition.",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["openapi", "info", "paths"] } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" }
+        }
+      },
+      "head": {
+        "tags": ["API"], "operationId": "headOpenApi", "summary": "Check the API definition",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" } }
+      },
+      "options": {
+        "tags": ["API"], "operationId": "optionsOpenApi", "summary": "Preflight the API definition",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "Id": {
+        "name": "id", "in": "path", "required": true, "description": "Dataset ID from the catalog.",
+        "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"
+      },
+      "Release": {
+        "name": "release", "in": "query", "description": "Pin a specific release of the selected dataset. Omit for current. On observations, dataset is required with release.",
+        "schema": { "$ref": "#/components/schemas/Release" }
+      },
+      "Limit": {
+        "name": "limit", "in": "query", "description": "Maximum page size. Supply a decimal integer without leading zeroes.",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+      },
+      "Cursor": {
+        "name": "cursor", "in": "query", "description": "Opaque position from next. Bound to the endpoint and normalized filters. Page size can change. Do not construct or edit this value.",
+        "schema": { "type": "string", "minLength": 1, "maxLength": 280, "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
+    "schemas": {
+      "Id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,95}$" },
+      "Release": {
+        "type": "string", "pattern": "^[0-9a-f]{16}$",
+        "description": "Content-derived identifier scoped to the dataset. For indexed releases this is the first 16 hex characters of the file SHA-256. Check the full digest for integrity."
+      },
+      "SearchText": {
+        "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\u0000-\\u001f\\u007f\\ufffd]+$",
+        "description": "Text after trimming surrounding whitespace. No ASCII control characters or Unicode replacement characters."
+      },
+      "HttpsUrl": { "type": "string", "format": "uri", "pattern": "^https://" },
+      "Longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+      "Latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+      "Box": {
+        "description": "WGS84 decimal degrees, in west, south, east, north order. Response envelopes have west < east and south < north.",
+        "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" },
+        "prefixItems": [
+          { "$ref": "#/components/schemas/Longitude" }, { "$ref": "#/components/schemas/Latitude" },
+          { "$ref": "#/components/schemas/Longitude" }, { "$ref": "#/components/schemas/Latitude" }
+        ]
+      },
+      "Discovery": {
+        "type": "object", "required": ["name", "version", "openapi", "datasets", "facets", "examples", "usage"],
+        "properties": {
+          "name": { "type": "string" }, "version": { "type": "string", "const": "v1" },
+          "openapi": { "$ref": "#/components/schemas/HttpsUrl" },
+          "datasets": { "$ref": "#/components/schemas/HttpsUrl" },
+          "facets": { "$ref": "#/components/schemas/HttpsUrl" },
+          "examples": {
+            "type": "object", "required": ["indexed", "dataset", "releases", "observations"],
+            "additionalProperties": { "$ref": "#/components/schemas/HttpsUrl" },
+            "description": "Named, directly usable GET URLs."
+          },
+          "usage": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "Facets": {
+        "type": "object", "required": ["topics", "regions", "indexed", "total"],
+        "properties": {
+          "topics": { "type": "array", "description": "Sorted distinct topics.", "uniqueItems": true, "items": { "type": "string" } },
+          "regions": { "type": "array", "description": "Sorted distinct regions.", "uniqueItems": true, "items": { "type": "string" } },
+          "indexed": { "type": "integer", "minimum": 0, "description": "Current datasets with regional observations." },
+          "total": { "type": "integer", "minimum": 0, "description": "All current datasets, including metadata-only entries." }
+        }
+      },
+      "Field": {
+        "type": "object", "required": ["description", "unit"],
+        "properties": {
+          "description": { "type": "string" },
+          "unit": { "type": ["string", "null"], "description": "Measurement unit, or null when not supplied or not applicable." }
+        }
+      },
+      "Dataset": {
+        "type": "object",
+        "description": "One release: either a regional index with a GeoParquet file or a metadata-only pointer to the publisher.",
+        "required": ["id", "release", "title", "description", "publisher", "region", "topic", "source", "license", "license_url", "retrieved", "published", "methodology", "fields", "count", "bbox", "download", "bytes", "sha256"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/Id" },
+          "release": { "$ref": "#/components/schemas/Release" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "publisher": { "type": "string", "description": "Original source publisher. Credit the source according to its terms." },
+          "region": { "type": "string" },
+          "topic": { "type": "string" },
+          "source": { "$ref": "#/components/schemas/HttpsUrl", "description": "Publisher landing page, not the derived download." },
+          "license": { "type": "string", "description": "Source licence or rights statement. Check it before reuse." },
+          "license_url": { "type": "string", "description": "Link to source terms. Empty only for metadata-only records whose terms are unclear." },
+          "retrieved": { "type": "string", "format": "date-time", "description": "Time Survey 28 retrieved the source, not a discovery date." },
+          "published": { "type": ["string", "null"], "format": "date", "description": "Publisher's publication date when known." },
+          "methodology": { "type": "string", "description": "How to interpret this release, including processing and limitations." },
+          "fields": {
+            "type": "object", "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+            "additionalProperties": { "$ref": "#/components/schemas/Field" },
+            "description": "Observation property names mapped to definitions and units."
+          },
+          "count": { "type": "integer", "minimum": 0, "description": "Number of regional observations, not sites or individual source records." },
+          "bbox": { "description": "Extent of the indexed bins, or null for a metadata pointer." },
+          "download": { "description": "Immutable derived GeoParquet URL, or null for a metadata pointer." },
+          "bytes": { "description": "Complete file size in bytes, or null without a file." },
+          "sha256": { "description": "Lowercase hex SHA-256 of the complete file, or null without a file." }
+        },
+        "oneOf": [
+          {
+            "title": "Regional index",
+            "properties": {
+              "count": { "minimum": 1 }, "fields": { "minProperties": 1 }, "license_url": { "$ref": "#/components/schemas/HttpsUrl" },
+              "bbox": { "$ref": "#/components/schemas/Box" },
+              "download": { "type": "string", "format": "uri", "pattern": "^https://data\\.survey28\\.org/v1/[a-z0-9][a-z0-9-]{0,95}/[0-9a-f]{16}\\.parquet$" },
+              "bytes": { "type": "integer", "format": "int64", "minimum": 1 },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          },
+          {
+            "title": "Metadata pointer",
+            "properties": {
+              "count": { "const": 0 }, "license_url": { "oneOf": [{ "$ref": "#/components/schemas/HttpsUrl" }, { "const": "" }] },
+              "fields": { "maxProperties": 0 }, "bbox": { "type": "null" }, "download": { "type": "null" }, "bytes": { "type": "null" }, "sha256": { "type": "null" }
+            }
+          }
+        ]
+      },
+      "Observation": {
+        "type": "object", "required": ["dataset", "release", "id", "bbox", "properties"],
+        "properties": {
+          "dataset": { "$ref": "#/components/schemas/Id" },
+          "release": { "$ref": "#/components/schemas/Release" },
+          "id": { "$ref": "#/components/schemas/Id", "description": "Observation ID within this dataset and release." },
+          "bbox": { "$ref": "#/components/schemas/Box" },
+          "properties": { "type": "object", "additionalProperties": true, "description": "Release-specific regional values. Look up meanings and units in the pinned dataset's fields. Do not interpret missing values as zero." }
+        }
+      },
+      "Next": {
+        "type": ["string", "null"], "format": "uri", "pattern": "^https://api\\.survey28\\.org/v1/",
+        "description": "Absolute URL of the next page; null at the end."
+      },
+      "DatasetPage": {
+        "type": "object", "required": ["data", "next"],
+        "properties": {
+          "data": { "type": "array", "maxItems": 200, "items": { "$ref": "#/components/schemas/Dataset" } },
+          "next": { "$ref": "#/components/schemas/Next" }
+        }
+      },
+      "ObservationPage": {
+        "type": "object", "required": ["data", "next"],
+        "properties": {
+          "data": { "type": "array", "maxItems": 200, "items": { "$ref": "#/components/schemas/Observation" } },
+          "next": { "$ref": "#/components/schemas/Next" }
+        }
+      },
+      "Error": {
+        "type": "object", "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object", "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string", "enum": ["invalid_request", "not_found", "method_not_allowed", "precondition_failed", "range_not_satisfiable", "unavailable"] },
+              "message": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "headers": {
+      "AcceptRanges": { "schema": { "type": "string", "const": "bytes" } },
+      "ContentLength": { "schema": { "type": "integer", "format": "int64", "minimum": 0 } },
+      "ETag": { "description": "Strong, opaque object validator. Not a SHA-256 checksum.", "schema": { "type": "string" } },
+      "LastModified": { "description": "Object modification time as an HTTP date.", "schema": { "type": "string" } },
+      "ReprDigest": { "description": "When present, a digest of the complete representation. The sha-256 value uses base64, not the catalog's hex encoding.", "schema": { "type": "string" } },
+      "RetryAfter": { "description": "Seconds to wait before retrying.", "schema": { "type": "integer", "minimum": 0 } }
+    },
+    "responses": {
+      "Discovery": {
+        "description": "Service links and example queries. No query parameters.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Discovery" } } }
+      },
+      "DatasetPage": {
+        "description": "A page of dataset releases.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DatasetPage" } } }
+      },
+      "Invalid": {
+        "description": "invalid_request: invalid parameter, unsupported combination or cursor mismatch.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotFound": {
+        "description": "not_found: no such dataset, release, file or route.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Precondition": {
+        "description": "precondition_failed: the file does not meet the request's precondition.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotModified": {
+        "description": "Object has not changed. No body.",
+        "headers": { "ETag": { "$ref": "#/components/headers/ETag" }, "Last-Modified": { "$ref": "#/components/headers/LastModified" } }
+      },
+      "Unavailable": {
+        "description": "unavailable: temporary service failure.",
+        "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Head": { "description": "Equivalent GET is available. No body." },
+      "HeadInvalid": { "description": "Invalid request. No body." },
+      "HeadMissing": { "description": "Resource not found. No body." },
+      "HeadUnavailable": { "description": "Temporary service failure. No body.", "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } } },
+      "Options": {
+        "description": "CORS preflight. No body.",
+        "headers": {
+          "Access-Control-Allow-Origin": { "schema": { "type": "string", "const": "*" } },
+          "Access-Control-Allow-Methods": { "schema": { "type": "string", "example": "GET, HEAD, OPTIONS" } },
+          "Access-Control-Allow-Headers": { "schema": { "type": "string" } },
+          "Access-Control-Max-Age": { "schema": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    }
+  }
+}

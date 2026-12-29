@@ -1,0 +1,144 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { invalid, notFound } from './http.mjs';
+
+export const idPattern = /^[a-z0-9][a-z0-9-]{0,95}$/;
+export const releasePattern = /^[0-9a-f]{16}$/;
+const decimal = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function parameters(url, allowed) {
+  const values = Object.create(null);
+  for (const [name, value] of url.searchParams) {
+    if (!allowed.includes(name)) invalid(`Allowed parameters: ${allowed.join(', ')}.`);
+    if (name in values) invalid(`Supply ${name} only once.`);
+    values[name] = value;
+  }
+  return values;
+}
+
+function validateRelease(value) {
+  if (value !== undefined && !releasePattern.test(value)) {
+    invalid('release must contain 16 lowercase hexadecimal characters.');
+  }
+  return value;
+}
+
+function text(name, value) {
+  if (value === undefined) return;
+  value = value.trim();
+  if (!/^[^\x00-\x1f\x7f\ufffd]{1,200}$/u.test(value)) {
+    invalid(`${name} must contain 1 to 200 characters of text.`);
+  }
+  return value;
+}
+
+function catalog({ q, topic, region, indexed }) {
+  if (indexed !== undefined && indexed !== 'true' && indexed !== 'false') {
+    invalid('indexed must be true or false.');
+  }
+  return {
+    q: text('q', q), topic: text('topic', topic), region: text('region', region),
+    indexed: indexed === undefined ? undefined : indexed === 'true',
+  };
+}
+
+function coordinates(value, name, size) {
+  const parts = value.split(',');
+  if (parts.length !== size) invalid(`${name} requires ${size} comma-separated coordinates.`);
+  return parts.map((part, index) => {
+    const bound = index % 2 === 0 ? 180 : 90;
+    const number = Number(part);
+    if (!decimal.test(part.trim()) || !(Math.abs(number) <= bound)) {
+      invalid(`${name} requires WGS84 longitudes from -180 to 180 and latitudes from -90 to 90.`);
+    }
+    return number;
+  });
+}
+
+function observations({ dataset, release, bbox, near, radius_km }) {
+  if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
+  if (release !== undefined && !dataset) invalid('release requires dataset.');
+  if (bbox !== undefined && near !== undefined) invalid('Use either bbox or near, not both.');
+  if (radius_km !== undefined && near === undefined) invalid('radius_km requires near.');
+  if (!dataset && bbox === undefined && near === undefined) invalid('Supply dataset, bbox or near.');
+
+  const filters = { dataset, release: validateRelease(release) };
+  if (bbox !== undefined) {
+    filters.bbox = coordinates(bbox, 'bbox', 4);
+    const [west, south, east, north] = filters.bbox;
+    if (south >= north || west === east || (west === 180 && east === -180)) {
+      invalid('bbox must have positive width and south must be less than north.');
+    }
+  }
+  if (near !== undefined) {
+    filters.near = coordinates(near, 'near', 2);
+    const radius = radius_km ?? '50';
+    filters.radius = Number(radius);
+    if (!decimal.test(radius.trim()) || !(filters.radius > 0 && filters.radius <= 500)) {
+      invalid('radius_km must be greater than 0 and at most 500.');
+    }
+  }
+  return filters;
+}
+
+// A checksum binds the seek key to this resource and its normalized filters, not
+// the page size. This is a public position, not a credential or authorization.
+function cursor(kind, filters, keys) {
+  const tag = createHash('sha256').update(JSON.stringify([kind, filters, keys])).digest('base64url').slice(0, 16);
+  return Buffer.from([tag, ...keys].join('.')).toString('base64url');
+}
+
+function position(kind, filters, token) {
+  if (token === undefined) return;
+  if (!/^[a-zA-Z0-9_-]{1,280}$/.test(token)) invalid('Invalid cursor.');
+  const [, ...keys] = Buffer.from(token, 'base64url').toString('latin1').split('.');
+  const valid = kind === 'observations'
+    ? keys.length === 2 && keys.every(key => idPattern.test(key)) && (!filters.dataset || filters.dataset === keys[0])
+    : keys.length === 1 && (kind === 'releases' ? releasePattern : idPattern).test(keys[0]);
+  if (!valid || token !== cursor(kind, filters, keys)) invalid('Invalid cursor for these filters.');
+  return keys;
+}
+
+function list(kind, filters, { limit = '50', cursor }) {
+  if (!/^[1-9]\d{0,2}$/.test(limit) || Number(limit) > 200) {
+    invalid('limit must be an integer from 1 to 200.');
+  }
+  return { kind, filters, limit: Number(limit), after: position(kind, filters, cursor) };
+}
+
+export function parseQuery(url) {
+  if (url.pathname === '/v1/facets') {
+    if (url.search) invalid('This endpoint takes no parameters.');
+    return { kind: 'facets', filters: {} };
+  }
+  if (url.pathname === '/v1/datasets') {
+    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'limit', 'cursor']);
+    return list('datasets', catalog(params), params);
+  }
+  if (url.pathname === '/v1/observations') {
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'limit', 'cursor']);
+    return list('observations', observations(params), params);
+  }
+  const match = /^\/v1\/datasets\/([^/]+)(\/releases)?$/.exec(url.pathname);
+  if (!match) notFound('Unknown endpoint. See /v1 for available endpoints.');
+  const dataset = match[1];
+  if (!idPattern.test(dataset)) invalid('Invalid dataset ID.');
+  if (match[2]) return list('releases', { dataset }, parameters(url, ['limit', 'cursor']));
+  const { release } = parameters(url, ['release']);
+  return { kind: 'dataset', filters: { dataset, release: validateRelease(release) } };
+}
+
+export function page(url, { kind, limit, filters, after }, data) {
+  if (kind === 'facets') return data[0];
+  if (kind === 'dataset' || (kind === 'releases' && !after)) {
+    if (!data.length) notFound('Dataset or release not found.');
+    if (kind === 'dataset') return data[0];
+  }
+  if (data.length <= limit) return { data, next: null };
+  data.pop();
+  const last = data.at(-1);
+  const keys = kind === 'observations' ? [last.dataset, last.id]
+    : kind === 'releases' ? [last.release] : [last.id];
+  url.searchParams.set('cursor', cursor(kind, filters, keys));
+  return { data, next: url.href };
+}

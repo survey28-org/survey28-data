@@ -1,0 +1,71 @@
+import spec from '../openapi.json' with { type: 'json' };
+import { readRows } from './database.mjs';
+import { download } from './download.mjs';
+import { HttpError, errorResponse, invalid, json, methods, preflight } from './http.mjs';
+import { page, parseQuery } from './query.mjs';
+
+const base = 'https://api.survey28.org/v1';
+const discovery = {
+  name: 'Survey 28 natural resources API',
+  version: 'v1',
+  openapi: 'https://api.survey28.org/openapi.json',
+  datasets: `${base}/datasets`,
+  facets: `${base}/facets`,
+  examples: {
+    indexed: `${base}/datasets?indexed=true`,
+    dataset: `${base}/datasets/nt-drilling`,
+    releases: `${base}/datasets/nt-drilling/releases`,
+    observations: `${base}/observations?dataset=nt-drilling&limit=5`,
+  },
+  usage: [
+    'No API key required. Search datasets with q, topic, region or indexed. Follow next for more results.',
+    'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
+    'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
+    'Check each dataset’s source, license, field definitions and methodology before using the data.',
+  ],
+};
+
+async function api(request, url, env, ctx) {
+  if (url.pathname === '/' || url.pathname === '/v1' || url.pathname === '/openapi.json') {
+    if (url.search) invalid('This endpoint takes no parameters.');
+    return json(request, url.pathname === '/openapi.json' ? spec : discovery, 'public, max-age=300');
+  }
+
+  const query = parseQuery(url);
+  const { q, bbox, near, release } = query.filters;
+  // Don't store free-text or location searches. Only populate the edge cache
+  // from successful public first-page GETs, never ranges, errors or files.
+  const privateRequest = q || bbox || near || request.headers.has('Authorization') ||
+    /\bno-store\b/i.test(request.headers.get('Cache-Control'));
+  const cacheable = !privateRequest && request.method === 'GET' && !query.after &&
+    !request.headers.has('Range') && !/\bno-cache\b/i.test(request.headers.get('Cache-Control'));
+  const cache = cacheable && globalThis.caches?.default;
+  if (cache) {
+    const hit = await cache.match(request.url);
+    if (hit) return hit;
+  }
+
+  const rows = await readRows(env, ctx, query);
+  const body = page(url, query, rows);
+  const ttl = query.kind === 'facets' ? 300 : release ? 3600 : 60;
+  const store = !privateRequest && rows.length > 0;
+  const response = json(request, body, store ? `public, max-age=${ttl}` : 'no-store');
+  if (cache && store) ctx.waitUntil(cache.put(request.url, response.clone()));
+  return response;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      if (request.method === 'OPTIONS') return preflight(request);
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        throw new HttpError(405, 'method_not_allowed', `Allowed methods: ${methods}.`, { Allow: methods });
+      }
+      const url = new URL(request.url);
+      if (url.hostname === 'data.survey28.org') return await download(request, url, env.RELEASES);
+      return await api(request, url, env, ctx);
+    } catch (error) {
+      return errorResponse(request, error);
+    }
+  },
+};

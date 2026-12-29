@@ -1,0 +1,114 @@
+import postgres from 'postgres';
+
+function metadata(sql) {
+  // R2 sizes fit exactly in a JavaScript number. Return arrays as JSON so a
+  // fresh Worker connection doesn't need a PostgreSQL type-catalog round trip.
+  return sql`r.dataset as id, r.release, r.title, r.description, r.publisher,
+    r.region, r.topic, r.source, r.license, r.license_url, r.retrieved,
+    to_char(r.published, 'YYYY-MM-DD') as published, r.methodology, r.fields,
+    r.count, to_json(r.bbox) as bbox, 'https://data.survey28.org/' || r.file as download,
+    r.bytes::float8 as bytes, r.sha256`;
+}
+
+function facets(sql) {
+  return sql`select
+      coalesce(json_agg(distinct r.topic order by r.topic), '[]'::json) as topics,
+      coalesce(json_agg(distinct r.region order by r.region), '[]'::json) as regions,
+      (count(*) filter (where r.count > 0))::int as indexed,
+      count(*)::int as total
+    from datasets d join releases r on (r.dataset, r.release) = (d.id, d.release)`;
+}
+
+function search(sql, q) {
+  const text = sql`lower(r.title || ' ' || r.description || ' ' || r.publisher)`;
+  // Short literals can't supply a trigram. Don't scan the entire GIN index.
+  if (q.length < 3) return sql`and strpos(${text}, lower(${q})) > 0`;
+  const pattern = '%' + q.replace(/[!%_]/g, '!$&') + '%';
+  return sql`and ${text} like lower(${pattern}) escape '!'`;
+}
+
+function datasets(sql, { filters: { q, topic, region, indexed }, after, limit }) {
+  return sql`select ${metadata(sql)} from datasets d
+    join releases r on (r.dataset, r.release) = (d.id, d.release)
+    where true
+      ${after ? sql`and d.id > ${after[0]}` : sql``}
+      ${q ? search(sql, q) : sql``}
+      ${topic ? sql`and lower(r.topic) = lower(${topic})` : sql``}
+      ${region ? sql`and lower(r.region) = lower(${region})` : sql``}
+      ${indexed === undefined ? sql`` : indexed ? sql`and r.count > 0` : sql`and r.count = 0`}
+    order by d.id limit ${limit + 1}`;
+}
+
+function dataset(sql, { filters: { dataset, release } }) {
+  return sql`select ${metadata(sql)} from releases r
+    where r.dataset = ${dataset} and r.release = ${release ?? sql`(select release from datasets where id = ${dataset})`}`;
+}
+
+function releases(sql, { filters: { dataset }, after, limit }) {
+  // Resolve the immutable seek key in SQL to preserve timestamp microseconds.
+  return sql`select ${metadata(sql)} from releases r where r.dataset = ${dataset}
+    ${after ? sql`and (r.retrieved, r.release) < (
+      select retrieved, release from releases where dataset = ${dataset} and release = ${after[0]}
+    )` : sql``}
+    order by r.retrieved desc, r.release desc limit ${limit + 1}`;
+}
+
+function intersects(sql, [west, south, east, north]) {
+  // A box ending exactly at the dateline also touches the other side. Use a
+  // line there rather than passing a degenerate polygon to ST_Intersects.
+  function part(left, right) {
+    const shape = left === right
+      ? sql`ST_MakeLine(ST_Point(${left}, ${south}, 4326), ST_Point(${left}, ${north}, 4326))`
+      : sql`ST_MakeEnvelope(${left}, ${south}, ${right}, ${north}, 4326)`;
+    return sql`ST_Intersects(o.geom, ${shape})`;
+  }
+  if (west === -180 && east !== 180) west = 180;
+  else if (east === 180 && west !== -180) east = -180;
+  if (west < east) return part(west, east);
+  return sql`(${part(west, 180)} or ${part(-180, east)})`;
+}
+
+function nearby(sql, [lon, lat], radius) {
+  const point = sql`ST_Point(${lon}, ${lat}, 4326)::geography`;
+  const metres = radius * 1000;
+  // A geography polygon bows along parallels. Its meridians are exact, so
+  // supplement the indexed candidates with a strip for cells spanning lon.
+  // One degree of latitude anywhere on WGS84 is longer than 110 km.
+  const strip = sql`ST_MakeLine(ST_Point(${lon}, ${Math.max(-90, lat - radius / 110)}, 4326),
+                                  ST_Point(${lon}, ${Math.min(90, lat + radius / 110)}, 4326))`;
+  // Choose the nearest meridian of the rectangle, wrapping at the dateline.
+  // The minimum over that segment is the distance to the advertised bounds.
+  const x = sql`greatest(o.west, least(o.east,
+    ${lon}::float8 + 360 * round(((o.west + o.east) / 2 - ${lon}) / 360)))`;
+  return sql`(ST_DWithin(o.geom::geography, ${point}, ${metres}) OR ST_Intersects(o.geom, ${strip}))
+    and ST_DWithin(ST_MakeLine(ST_Point(${x}, o.south, 4326), ST_Point(${x}, o.north, 4326))::geography,
+                   ${point}, ${metres})`;
+}
+
+function observations(sql, { filters: { dataset, release, bbox, near, radius }, after, limit }) {
+  return sql`select o.dataset, o.release, o.id,
+      json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties
+    from observations o
+    ${release ? sql`` : sql`join datasets d on (d.id, d.release) = (o.dataset, o.release)`}
+    where true
+      ${dataset ? sql`and o.dataset = ${dataset}` : sql``}
+      ${release ? sql`and o.release = ${release}` : sql``}
+      ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
+      ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
+      ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
+        : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}
+    order by o.dataset, o.id limit ${limit + 1}`;
+}
+
+const queries = { datasets, dataset, releases, observations, facets };
+
+export async function readRows(env, ctx, query) {
+  const sql = postgres(env.HYPERDRIVE.connectionString, {
+    max: 1, prepare: true, fetch_types: false, connect_timeout: 5,
+  });
+  try {
+    return await queries[query.kind](sql, query);
+  } finally {
+    ctx.waitUntil(sql.end());
+  }
+}

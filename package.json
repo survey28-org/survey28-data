@@ -1,0 +1,13 @@
+{
+  "name": "survey28-data",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "node --test test/live.mjs",
+    "check": "wrangler deploy --dry-run && wrangler deploy --dry-run -c upload/wrangler.jsonc"
+  },
+  "dependencies": { "postgres": "4.4.0" },
+  "devDependencies": { "wrangler": "4.173.1" }
+}
