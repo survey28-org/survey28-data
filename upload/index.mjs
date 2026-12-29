@@ -13,10 +13,11 @@ export default {
       return new Response(null, { status: 403 })
     }
     if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
-    const key = new URL(request.url).pathname.slice(1)
+    const path = new URL(request.url).pathname.slice(1)
     const sha256 = request.headers.get('x-content-sha256')
-    const isRelease = parquet.test(key)
-    if (!request.body || !/^[a-f0-9]{64}$/.test(sha256) || (!isRelease && archive.exec(key)?.[2] !== sha256)) {
+    const isRelease = parquet.test(path)
+    const key = isRelease ? `published/${path}` : path
+    if (!request.body || !/^[a-f0-9]{64}$/.test(sha256) || (!isRelease && archive.exec(path)?.[2] !== sha256)) {
       return new Response(null, { status: 400 })
     }
     const bucket = isRelease ? env.RELEASES : env.ARCHIVE

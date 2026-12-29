@@ -39,7 +39,7 @@ def validate(meta):
     if meta['published'] is not None:
         date.fromisoformat(meta['published'])
     for name, field in meta['fields'].items():
-        if (not re.fullmatch('[a-z][a-z0-9_]*', name) or name in (*BOUNDS, 'id', 'geometry') or
+        if (not re.fullmatch('[a-z][a-z0-9_]*', name) or name in (*BOUNDS, 'id', 'geometry', 'bbox') or
                 field.keys() != {'description', 'unit'} or not field['description'].strip() or
                 (field['unit'] is not None and not isinstance(field['unit'], str))):
             raise ValueError(f'Invalid field definition: {name}')
@@ -63,11 +63,13 @@ def write_parquet(path, meta, rows):
     arrays = {name: pa.array((r[name] for r in rows), type=pa.float64()) for name in BOUNDS}
     geometry = shapely.box(*(c.to_numpy() for c in arrays.values()))
     bbox = shapely.total_bounds(geometry).tolist()
+    axes = ['xmin', 'ymin', 'xmax', 'ymax']
     geo = {'version': '1.1.0', 'primary_column': 'geometry', 'columns': {'geometry': {
         'encoding': 'WKB', 'geometry_types': ['Polygon'], 'bbox': bbox,
-        'covering': {'bbox': {key: [name] for key, name in zip(('xmin','ymin','xmax','ymax'), BOUNDS)}}
+        'covering': {'bbox': {axis: ['bbox', axis] for axis in axes}}
     }}}
     columns = {'id': pa.array(r['id'] for r in rows), **arrays,
+               'bbox': pa.StructArray.from_arrays(list(arrays.values()), names=axes),
                'geometry': pa.array(shapely.to_wkb(geometry, byte_order=1))}
     for key in sorted(meta['fields']):
         columns[key] = pa.array(r['properties'][key] for r in rows)

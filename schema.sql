@@ -35,7 +35,9 @@ CREATE TABLE releases (
 
 CREATE TABLE datasets (
     id text COLLATE "C" PRIMARY KEY,
-    release text COLLATE "C" NOT NULL,
+    adapter text NOT NULL,
+    release text COLLATE "C",
+    refreshed timestamptz NOT NULL,
     FOREIGN KEY (id, release) REFERENCES releases
 );
 

@@ -60,7 +60,9 @@ class Archive:
         print(f'Archived manifests/{sha}: {len(originals)} publisher files', flush=True)
 
 
-def load(db, work, datasets):
+def load(db, work, manifest):
+    datasets = manifest['datasets']
+    adapter = manifest['source']
     # COPY staging avoids a network round trip per dataset. Only new immutable
     # releases receive rows. Keep older pointers intact if a delayed run arrives.
     db.execute('CREATE TEMP TABLE incoming (LIKE releases) ON COMMIT DROP')
@@ -86,13 +88,17 @@ def load(db, work, datasets):
                 for row in batch.to_pylist():
                     stream.write_row((d['id'], d['release'], row['id'], *(row[k] for k in BOUNDS),
                                       Jsonb({k:row[k] for k in d['fields']})))
-    changed = db.execute('''INSERT INTO datasets AS current (id, release)
-        SELECT dataset,release FROM incoming ORDER BY dataset
-        ON CONFLICT (id) DO UPDATE SET release = excluded.release
-        WHERE current.release <> excluded.release AND
-        (SELECT retrieved FROM releases WHERE dataset=current.id AND release=current.release) <
-        (SELECT retrieved FROM releases WHERE dataset=excluded.id AND release=excluded.release)''').rowcount
-    return len(inserted), changed
+    changed = db.execute('''INSERT INTO datasets AS current (id, adapter, release, refreshed)
+        SELECT dataset,%s,release,retrieved FROM incoming ORDER BY dataset
+        ON CONFLICT (id) DO UPDATE SET release=excluded.release, refreshed=excluded.refreshed
+        WHERE current.adapter=excluded.adapter AND current.refreshed < excluded.refreshed''', (adapter,)).rowcount
+    # Each adapter emits one complete snapshot. A null pointer retires a
+    # dataset from search without breaking citations to immutable releases.
+    retired = db.execute('''UPDATE datasets d SET release=NULL, refreshed=%s
+        WHERE adapter=%s AND refreshed < %s
+          AND NOT EXISTS (SELECT FROM incoming i WHERE i.dataset=d.id)''',
+        (datasets[0]['retrieved'], adapter, datasets[0]['retrieved'])).rowcount
+    return len(inserted), changed, retired
 
 
 def connect():
@@ -104,8 +110,8 @@ def publish(work):
     manifest = json.loads((work / 'manifest.json').read_bytes())
     Archive().store(work, manifest)
     with connect() as db:
-        inserted, changed = load(db, work, manifest['datasets'])
-    print(f'Committed {inserted} new releases; advanced {changed} datasets')
+        inserted, changed, retired = load(db, work, manifest)
+    print(f'Committed {inserted} new releases; refreshed {changed} datasets; retired {retired}')
 
 
 if __name__ == '__main__':
