@@ -1,0 +1,32 @@
+// The importer never receives a Cloudflare account token or permission to read,
+// delete or overwrite objects. Deploy a fresh, expiring token for each run.
+const parquet = /^v1\/[a-z0-9][a-z0-9-]{0,95}\/[0-9a-f]{16}\.parquet$/
+const archive = /^(blocks|manifests)\/([0-9a-f]{64})$/
+const utf8 = new TextEncoder()
+
+export default {
+  async fetch(request, env) {
+    const auth = request.headers.get('authorization') || ''
+    const expected = `Bearer ${env.TOKEN}`
+    if (!env.TOKEN || !(Number(env.EXPIRES) > Date.now()) || auth.length !== expected.length ||
+        !/^[\x20-\x7e]+$/.test(auth) || !crypto.subtle.timingSafeEqual(utf8.encode(auth), utf8.encode(expected))) {
+      return new Response(null, { status: 403 })
+    }
+    if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
+    const key = new URL(request.url).pathname.slice(1)
+    const sha256 = request.headers.get('x-content-sha256')
+    const isRelease = parquet.test(key)
+    if (!request.body || !/^[a-f0-9]{64}$/.test(sha256) || (!isRelease && archive.exec(key)?.[2] !== sha256)) {
+      return new Response(null, { status: 400 })
+    }
+    const bucket = isRelease ? env.RELEASES : env.ARCHIVE
+    const stored = await bucket.put(key, request.body, {
+      sha256, onlyIf: { etagDoesNotMatch: '*' },
+      httpMetadata: { contentType: isRelease ? 'application/vnd.apache.parquet' : 'application/octet-stream' }
+    })
+    if (stored) return new Response(null, { status: 201 })
+    const previous = await bucket.head(key)
+    const matches = previous?.checksums.toJSON().sha256 === sha256
+    return new Response(null, { status: matches ? 204 : 409 })
+  }
+}
