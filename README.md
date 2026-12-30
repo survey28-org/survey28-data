@@ -16,6 +16,17 @@ For reproducible analysis, save the dataset ID and release. Request `/v1/dataset
 
 To [find copper assays in a region](https://survey28.org/data/catalog?bbox=-120,35,-115,40&assay=Cu), query `/v1/datasets?bbox=-120,35,-115,40&symbol=Cu`. `matched` counts regional records with that element touching or overlapping the box, not mentions in a title. Use either record filter or both. `count` and the GeoParquet file describe the whole release. Pass the same filters with `dataset` and `release` to `/v1/observations` to inspect the matching records.
 
+## Trace evidence through time
+
+[Québec GM 62155](https://survey28.org/data/catalog?reference=sigeom%3AGM+62155) connects a disclosure cohort to rock assays by full document number. Follow any observation’s `references` with `reference` on datasets or observations. Keys distinguish SIGÉOM documents, BCGS and Yukon sample histories, Gard studies and local map legends. Group membership does not attribute every method to every document, and a local map code is not a global formation ID. Follow each release separately for citation.
+
+```sh
+curl -fsSG 'https://api.survey28.org/v1/observations' --data-urlencode 'reference=sigeom:GM 62155' --data 'symbol=Cu'
+curl -fsS 'https://api.survey28.org/v1/timeline?dataset=quebec-examine-history&through=1980'
+```
+
+[Explore annual disclosures](https://survey28.org/data/catalog?dataset=quebec-examine-history). Save `pinned` to replay a timeline. `reports` counts additions, not running totals. Use the same `dataset`, `release`, `bbox` and `through` on observations to retrieve the cohorts. The cutoff includes its final year and excludes records without explicit `available_year`. Archive dissemination is not discovery, publication or the availability of later interpretations. Suppressed cells are missing, not zero.
+
 ## Compare a region
 
 [Try Glengarry, Western Australia](https://survey28.org/data/catalog?bbox=118,-27.25,120,-25.75&signals=au-mineral-occurrences:records,doi-10-4225-25-589c621eabc29:median_nt,ga-gravity-201063:bouguer_median). Pick one field from each of two to four datasets in a box up to 10° wide and high.
@@ -39,12 +50,16 @@ Filter [assays by element](https://api.survey28.org/v1/observations?dataset=glob
 | `mrds` | [Global USGS mineral reports](https://survey28.org/data/catalog?dataset=global-mrds). Compare reported commodities, combinations, development status and record quality. Historical reports are not an inventory of operating mines. |
 | `canada` | [Canadian mineral inventories](https://survey28.org/data/catalog?topic=Mining&region=Canada) from Yukon, Québec, Nova Scotia, New Brunswick and Natural Resources Canada. Regional deposit models, selected grades and tonnage medians, work history and project stages. |
 | `bedrock` | Western Australia 1:100,000 geological maps. Surface units, area by rock descriptions and mapped fault and shear traces. Legend categories overlap. |
+| `frontiers` | GÜK200 © Bundesanstalt für Geowissenschaften und Rohstoffe (BGR), Hannover; DTK200, BKG, Frankfurt a.M. Modified by Survey 28 under GeoNutzV. German geological units, superposed layers and structural line lengths by sheet. |
 | `gravity` | Geoscience Australia land surveys. Regional distributions of paired Bouguer and free-air gravity anomalies at stations selected for gridding, including support and limited-control counts. |
+| `transects` | Geoscience Australia Mardat ship surveys. Levelled magnetic and gravity anomalies and signed bathymetry by source profile, with separate position support for each channel. Day indices are not dates. Not for navigation. |
 | `airborne` | Geoscience Australia total magnetic intensity survey grids. Percentiles, variability and valid-node support. Sampled grid nodes are not independent flight measurements. |
 | `tellus` | [Ireland, Merge2022](https://gsi.ie/data-and-maps/geophysics/): magnetic anomaly, vertical and tilt derivatives and two modelled resistivity channels. Contains Irish Public Sector Data (Geological Survey Ireland) licensed under a [Creative Commons Attribution 4.0 International (CC BY 4.0) licence](https://creativecommons.org/licenses/by/4.0/). Contains UK public sector information (Geological Survey of Northern Ireland) licensed under the [UK Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). |
 | `alberta` | Lake bathymetry from Alberta's published contours. Depths describe surveyed lines rather than the lake floor between them. |
 | `nt` | Regional drilling evidence from the Northern Territory Geological Survey. |
 | `reports` | Canadian exploration archives: Québec SIGÉOM EXAMINE, Yukon assessment and YMEP reports and New Brunswick Reports of Work. Publication, filing and release dates have different meanings. The index licence does not cover report attachments. |
+| `chronology` | Annual first dissemination of Québec GM documents, with archive identifiers and E6R08 work categories. Do not sum this series with the all-years inventory. |
+| `pages` | [USGS Mineral Commodity Summaries](https://www.usgs.gov/centers/national-minerals-information-center/mineral-commodity-summaries), 2000–2026 editions. Country mine production and U.S. state production values with PDF pages, correction markers and earlier vintages. National envelopes are not mine locations. |
 | `filings` | Western Australian WAMEX, Queensland GSQ, TasExplor and three NZP&M series. Report periods, archive tags and document counts, not work locations. Crown Copyright: New Zealand Petroleum and Minerals, Ministry of Business, Innovation and Employment 2019. Pass on the [source metadata](https://gis.nzpam.govt.nz/server/rest/services/Public/GeodataCatalogue_Layers/MapServer/info/iteminfo?f=pjson); information may be out of date. |
 | `flights` | USGS [digital aeromagnetic profiles](https://pubs.usgs.gov/of/2002/ofr-02-361/mag_home.html) and [Alaska profiles](https://pubs.usgs.gov/of/1999/ofr-99-0503/REPORT.HTM). Compare like channels and magnetic datums. Acquisition dates and line coverage are provided per component. |
 | `laboratory` | British Columbia and Yukon regional sediment chemistry and Québec SIGÉOM outcrop and erratic assays linked to EXAMINE assessments. Separate analytical methods, source reports and manual versus automated compilation. Bounds reflect reporting limits, not statistical uncertainty. |
@@ -52,15 +67,29 @@ Filter [assays by element](https://api.survey28.org/v1/observations?dataset=glob
 | `cordillera` | Geological units, ages and structural traces from SEGEMAR (Argentina), Servicio Geológico Colombiano and USGS maps of the Caribbean and Greater Antilles. Map codes belong to individual legends. |
 | `tethys` | Geological units, structures and subsurface contours across South and Central Asia, Northeast China, Myanmar and Japan. Includes the [Seamless Digital Geological Map of Japan V2](https://gbank.gsj.jp/seamless/) from the Geological Survey of Japan, AIST. Cells can contain several mapped units or trace types. |
 | `geochemistry` | USGS soil chemistry at matched depths, with bounds for censored results. |
+| `chemistry` | [USGS stream sediment and sedimentary outcrop chemistry](https://doi.org/10.5066/p1fxe9gk) by analytical method, material and submission decade. Samples can recur across elements. |
+| `intervals` | [Geoscience Australia IGC pilot](https://doi.org/10.26186/150804), screened against WAMEX releases and state collars. Support and censored values by along-hole interval midpoint, not vertical depth or ore thickness. |
 | `water` | USGS groundwater depths and changes at matched wells and months. |
+| `aquifers` | [Danish groundwater bodies](https://doi.org/10.22008/FK2/HHGESF), Lars Troldborg, GEUS Dataverse V9. Polygon areas by geological horizon and links to surface water and ecosystems. Adaptation under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Horizons can overlap. |
 | `magnetics` | NOAA EMAG2v3 magnetic anomaly levels, variability and coverage at 4 km altitude. |
 | `laurentia` | Canadian national bedrock, surface geology and lithology, plus British Columbia and Yukon faults. Map scale and interpretation vary; overlapping compilations are not independent surveys. |
 | `africa` | USGS African surface geology and provinces, Reclus tectonic interpretations of East Africa and the Afar Depression geological map. Distinguish gross mapped areas from exposure. |
 | `assays` | Global whole-rock distributions by study, rock origin and element, and two USGS ore collections. Positive-only literature data and censored laboratory bounds have different meanings. |
 | `corelogs` | Historical drillhole inventories in Québec, Yukon, New Brunswick, Nova Scotia and Western Australia. Report years are not necessarily drilling dates. |
 | `spectra` | Western US ASTER and Landsat 8 mineral classifications and four Australian ASTER indices. Counts and relative surface responses are not ore grades. |
+| `orbital` | Survey 28 analysis of University of Maryland GLAD Landsat products under CC BY 4.0. Matched positions across twelve years of water observations in Inner Asia and five land-cover epochs in central and southern Africa. Changes are not mineral identifications or attributed causes. |
 
 These grids describe areas, not individual sites or legal access. A blank area can mean missing data or suppression. Do not infer site coordinates or add overlapping inventories. A change in a source is not necessarily a change on the ground.
+
+## Review publisher changes
+
+[Publisher watch](https://github.com/survey28-org/survey28-data/actions/workflows/watch.yml) runs Wednesdays at 14:37 UTC and on demand. Read the run summary or download `publisher-watch/watch.json` within 28 days. This is a review queue, not an ingest manifest. It checks 21 calendar days of registry edits against current Survey 28 IDs, with a maximum of 125 matches and 40 comparisons per feed. Failed or incomplete checks are recorded as gaps and fail the run. Proposals can recur while in the window.
+
+```sh
+uv run --no-project --with requests==2.34.2 python -B -m ops.watch > watch.json
+```
+
+A new ID can describe existing data, and an edited citation need not imply new measurements. Verify the original edition, rights, sensitivity, units and geographic support before building a release. The monitor does not download source files or have permission to publish.
 
 ## Refresh on remote compute
 

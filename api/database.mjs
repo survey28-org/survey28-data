@@ -49,8 +49,14 @@ function assay(sql, symbol) {
   return sql`o.properties ? 'symbol' and o.properties->>'symbol' = ${symbol}`;
 }
 
-function datasets(sql, { filters: { q, topic, region, indexed, bbox, symbol }, after, limit }) {
-  const filtered = bbox || symbol;
+function evidence(sql, { reference, through }) {
+  return sql`${reference ? sql`and evidence_keys(o.dataset, o.properties) @> array[${reference}::text]` : sql``}
+    ${through ? sql`and o.properties ? 'available_year' and (o.properties->>'available_year')::integer <= ${through}` : sql``}`;
+}
+
+function datasets(sql, { filters, after, limit }) {
+  const { q, topic, region, indexed, bbox, symbol, reference, through } = filters;
+  const filtered = bbox || symbol || reference || through;
   return sql`select ${metadata(sql)} ${filtered ? sql`, hits.matched` : sql``}
     from datasets d join releases r on (r.dataset, r.release) = (d.id, d.release)
     ${filtered ? sql`join (
@@ -59,6 +65,7 @@ function datasets(sql, { filters: { q, topic, region, indexed, bbox, symbol }, a
         ${after ? sql`and o.dataset > ${after[0]}` : sql``}
         ${bbox ? sql`and ${touches(sql, bbox)}` : sql``}
         ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
+        ${evidence(sql, filters)}
       group by o.dataset, o.release
     ) hits on (hits.dataset, hits.release) = (d.id, d.release)` : sql``}
     where true
@@ -121,9 +128,11 @@ function nearby(sql, [lon, lat], radius) {
                    ${point}, ${metres})`;
 }
 
-function observations(sql, { filters: { dataset, release, bbox, near, radius, symbol }, after, limit }) {
+function observations(sql, { filters, after, limit }) {
+  const { dataset, release, bbox, near, radius, symbol } = filters;
   return sql`select o.dataset, o.release, o.id,
-      json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties
+      json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties,
+      to_json(evidence_keys(o.dataset, o.properties)) as "references"
     from observations o
     ${release ? sql`` : sql`join datasets d on (d.id, d.release) = (o.dataset, o.release)`}
     where true
@@ -131,10 +140,29 @@ function observations(sql, { filters: { dataset, release, bbox, near, radius, sy
       ${release ? sql`and o.release = ${release}` : sql``}
       ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
       ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
+      ${evidence(sql, filters)}
       ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
       ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
         : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}
     order by o.dataset, o.id limit ${limit + 1}`;
+}
+
+function timeline(sql, { filters }) {
+  const { dataset, release, bbox } = filters;
+  return sql`select r.dataset, r.release,
+      case when r.fields ? 'available_year' and r.fields ? 'reports' then coalesce((
+        select json_agg(by_year order by year) from (
+          select (o.properties->>'available_year')::integer as year,
+            sum((o.properties->>'reports')::integer) as reports, count(*) as cells
+          from observations o
+          where (o.dataset, o.release) = (r.dataset, r.release)
+            ${bbox ? sql`and ${touches(sql, bbox)}` : sql``}
+            ${evidence(sql, filters)}
+          group by 1
+        ) by_year
+      ), '[]'::json) end as years
+    from releases r where r.dataset = ${dataset}
+      and r.release = ${release ?? sql`(select release from datasets where id = ${dataset})`}`;
 }
 
 function compare(sql, { filters: { signals, bbox, symbol } }) {
@@ -155,13 +183,29 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
           'capture', o.properties->'capture', 'method_code', o.properties->'method_code',
           'source_field', o.properties->'source_field',
           'first_year', o.properties->'first_year', 'last_year', o.properties->'last_year',
-          'positions', o.properties->'positions', 'sites', o.properties->'sites'))
+          'positions', o.properties->'positions', 'sites', o.properties->'sites',
+          'submission_decade', o.properties->'submission_decade', 'collection', o.properties->'collection',
+          'mesh', o.properties->'mesh', 'lithology', o.properties->'lithology', 'geologic_age', o.properties->'geologic_age',
+          'drill_method', o.properties->'drill_method', 'digest_method', o.properties->'digest_method',
+          'depth_from_m', o.properties->'depth_from_m', 'depth_to_m', o.properties->'depth_to_m',
+          'release_year', o.properties->'release_year'))
+        when r.topic = 'Mineral production' then jsonb_strip_nulls(jsonb_build_object(
+          'country', o.properties->'country', 'state', o.properties->'state', 'commodity', o.properties->'commodity',
+          'year', o.properties->'year', 'unit', o.properties->'unit', 'status', o.properties->'status',
+          'reports', o.properties->'reports', 'page', o.properties->'page',
+          'prior_reports', o.properties->'prior_reports', 'prior_page', o.properties->'prior_page'))
+        when o.properties ? 'component' and not (o.properties ? 'flown') then jsonb_strip_nulls(jsonb_build_object(
+          'component', o.properties->'component', 'day_low', o.properties->'day_low', 'day_high', o.properties->'day_high',
+          'first_year', o.properties->'first_year', 'last_year', o.properties->'last_year',
+          'positions', o.properties->(split_part(pick->>'field', '_', 1) || '_positions')))
+        when o.properties ? 'formation' then jsonb_build_object(
+          'unit_code', o.properties->'unit_code', 'formation', o.properties->'formation')
         when o.properties ? 'flown' then jsonb_build_object(
           'component', o.properties->'component', 'channel', o.properties->'channel',
           'flown', o.properties->'flown', 'positions', o.properties->'positions')
         when r.topic in ('Drilling', 'Exploration reports') then coalesce((
           select jsonb_object_agg(key, value) from jsonb_each(o.properties)
-          where value <> 'null'::jsonb and (key in ('positions', 'sites', 'dated_holes')
+          where value <> 'null'::jsonb and (key in ('positions', 'sites', 'dated_holes', 'available_year')
             or key ~ '^(first|last|earliest|latest)_[a-z_]+_year$')), '{}'::jsonb)
         when r.topic = 'Geology' then coalesce((
           select jsonb_object_agg(key, value) from jsonb_each(o.properties)
@@ -184,7 +228,7 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
     order by pos`;
 }
 
-const queries = { datasets, dataset, releases, observations, facets, compare };
+const queries = { datasets, dataset, releases, observations, facets, compare, timeline };
 
 export async function readRows(env, ctx, query) {
   const sql = postgres(env.HYPERDRIVE.connectionString, {

@@ -130,6 +130,111 @@ test('Public contract, browser access and structured client errors', async () =>
   ]) await failure(url(`${observations}?${query}`));
 });
 
+test('Follow exact archive citations across releases without inferring dates or sites', async () => {
+  const reference = 'sigeom:GM 62155';
+  const dataset = 'ckan-6cc7468b-c687-4eca-a3ae-cdd1e63d90b4';
+  const release = 'd51fa1230e5c43ea';
+  const assays = { dataset, release, reference, symbol: 'Cu' };
+  const first = await page(url(observations, { ...assays, limit: 1 }));
+  assert.equal(first.data[0].properties.reports, 'GM 62155');
+  assert.deepEqual(first.data[0].references, [reference]);
+  assert.equal(first.data[0].properties.symbol, 'Cu');
+  const second = await page(first.next);
+  assert.equal(second.data[0].properties.reports, 'GM 62155');
+  assert.notEqual(first.data[0].id, second.data[0].id);
+  await failure(url(first.next, { reference: 'sigeom:GM 62156' }));
+  for (const override of [
+    { reference: 'sigeom:GM 6215' }, { reference: 'sigeom:GM 62155-A' },
+    { reference: 'bcgs:GM 62155' }, { bbox: '100,-20,110,-10' }, { through: 2020 },
+  ]) assert.deepEqual((await page(url(observations, { ...assays, ...override }))).data, []);
+
+  const archive = 'quebec-examine-history';
+  const linked = await page(url(datasets, { reference }));
+  const cohort = linked.data.find(d => d.id === archive);
+  assert.equal(cohort.matched, 1);
+  assert.ok(linked.data.some(d => d.id === dataset));
+  const records = await page(url(observations, { reference, through: 2006 }));
+  assert.equal(records.data.length, 1);
+  const [year] = records.data;
+  assert.equal(year.dataset, archive);
+  assert.equal(year.properties.available_year, 2006);
+  assert.ok(year.references.includes(reference));
+  assert.equal(year.references.length, year.properties.reports);
+  assert.equal(new Set(year.references).size, year.properties.reports);
+  assert.ok(year.properties.positions >= 5);
+  assert.deepEqual((await page(url(observations, { reference, through: 2005 }))).data, []);
+  const byYear = await page(url(observations, { through: 1980, limit: 1 }));
+  assert.ok(byYear.data[0].properties.available_year <= 1980);
+  await failure(url(byYear.next, { through: 1979 }));
+  assert.deepEqual((await page(url(datasets, { reference, through: 2006 }))).data.map(d => d.id), [archive]);
+  for (const name of [datasets, observations]) {
+    for (const query of ['reference=GM', 'reference=sigeom:', 'reference=bad:GM', 'through=17', 'through=1980.5']) {
+      await failure(url(`${name}?${query}`));
+    }
+  }
+  await failure(url(datasets, { reference, indexed: false }));
+  await failure(url(datasets, { through: 1990, indexed: false }));
+});
+
+test('Survey histories preserve separate sources and legend codes stay local to a map', async () => {
+  const dataset = 'ckan-3424abc1-8da0-41ee-a14d-d8e82ad9e94f';
+  const { data: [sample] } = await page(url(observations, { dataset, limit: 1 }));
+  const reports = sample.properties.reports.split('; ');
+  assert.ok(reports.length > 1);
+  assert.deepEqual(sample.references, reports.map(key => `ygs:${key}`));
+  const matches = await page(url(observations, { reference: sample.references[1], limit: 3 }));
+  assert.ok(matches.data.length && matches.data.every(row => row.properties.reports.split('; ').includes(reports[1])));
+  const legend = 'legend:gsj-japan-seamless-v2:C13-P1_vbs_o_J1';
+  const units = await page(url(observations, { reference: legend, limit: 3 }));
+  assert.ok(units.data.length && units.data.every(row =>
+    row.dataset === 'gsj-japan-seamless-v2' && row.properties.unit_code === 'C13-P1_vbs_o_J1'));
+  assert.deepEqual((await page(url(observations, { dataset: 'sgc-atlas-geologico-colombia', reference: legend }))).data, []);
+});
+
+test('Publication edges include the superseded vintage, not just the latest table', async () => {
+  const reference = 'usgs:mcs2025';
+  const dataset = 'usgs-mcs-world-mine-production';
+  const catalog = await page(url(datasets, { reference }));
+  assert.ok(catalog.data.some(d => d.id === 'usgs-mcs-state-nonfuel-production' && d.matched === 50));
+  assert.ok(catalog.data.some(d => d.id === dataset));
+  const rows = await page(url(observations, { dataset, reference, limit: 200 }));
+  const revision = rows.data.find(row => row.properties.prior_reports === 'mcs2025');
+  assert.equal(revision.properties.reports, 'mcs2026');
+  assert.equal(revision.properties.year, 2024);
+  assert.ok(revision.references.includes(reference) && revision.references.includes('usgs:mcs2026'));
+  for (const key of ['document', 'prior_document']) assert.match(revision.properties[key], /\.pdf#page=\d+$/);
+  const copper = await page(url(observations, { reference: 'commodity:Copper', limit: 10 }));
+  assert.ok(copper.data.length && copper.data.every(row => row.properties.commodity === 'Copper'));
+});
+
+test('Annual disclosure counts use complete supported cohorts and inclusive cutoffs', async () => {
+  const path = '/v1/timeline';
+  const dataset = 'quebec-examine-history';
+  const release = 'e36c8d4938eae1bb';
+  const target = url(path, { dataset, release, through: 1980 });
+  const result = await json(target);
+  assert.equal(result.dataset, dataset);
+  assert.equal(result.release, release);
+  assert.deepEqual(await json(apiLink(result.pinned)), result);
+  const years = result.years.map(row => row.year);
+  assert.deepEqual(years, [...new Set(years)].sort());
+  assert.equal(years.at(-1), 1980);
+  assert.equal(result.years.reduce((sum, row) => sum + row.reports, 0), 30206);
+
+  const bbox = '-79.8,48.2,-79.2,48.8';
+  const selection = { dataset, release, bbox, through: 1980 };
+  const region = await json(url(path, selection));
+  const rows = await page(url(observations, { ...selection, limit: 200 }));
+  assert.ok(rows.data.length && !rows.next);
+  assert.deepEqual(region.years, rows.data.map(({ properties }) =>
+    ({ year: properties.available_year, reports: properties.reports, cells: 1 })));
+  assert.deepEqual((await json(url(path, { dataset, release, bbox: '0,0,1,1' }))).years, []);
+  await failure(url(path));
+  await failure(url(path, { dataset: 'nt-drilling' }));
+  await failure(url(path, { dataset, reference: 'sigeom:GM 62155' }));
+  await failure(url(path, { dataset, release: '0000000000000000' }), 404, 'not_found');
+});
+
 test('Chemical symbols constrain assay records, not accompanying maps', async () => {
   const facets = await request(url('/v1/facets'), 200, 'GET', { 'Cache-Control': 'no-store' });
   const { symbols } = await facets.json();

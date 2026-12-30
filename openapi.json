@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Survey 28 Data",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. For bulk analysis use the dataset's `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL; following it preserves the filters and position, not a snapshot."
   },
   "servers": [{ "url": "https://api.survey28.org" }],
@@ -89,6 +89,8 @@
           "schema": { "type": "boolean" }, "example": true
         },
         { "$ref": "#/components/parameters/Symbol" },
+        { "$ref": "#/components/parameters/Reference" },
+        { "$ref": "#/components/parameters/Through" },
         { "$ref": "#/components/parameters/BoundingBox" },
         { "$ref": "#/components/parameters/Limit" },
         { "$ref": "#/components/parameters/Cursor" }
@@ -97,7 +99,7 @@
         "tags": ["Catalog"],
         "operationId": "listDatasets",
         "summary": "Find datasets by text, topic, region, availability or observation coverage",
-        "description": "One current release per dataset, sorted by ascending ID. With bbox or symbol, matched counts regional observations that satisfy all supplied record filters. At least one must match, not just the outer extent. Neither filter can be used with indexed=false. [Find copper assays in the western US](https://api.survey28.org/v1/datasets?bbox=-120,35,-115,40&symbol=Cu).",
+        "description": "One current release per dataset, sorted by ascending ID. With bbox, symbol, reference or through, matched counts regional observations that satisfy all supplied record filters. At least one must match, not just the outer extent. These filters cannot be used with indexed=false. [Trace an archive number](https://api.survey28.org/v1/datasets?reference=sigeom:GM%2062155).",
         "responses": {
           "200": { "$ref": "#/components/responses/DatasetPage" },
           "400": { "$ref": "#/components/responses/Invalid" },
@@ -182,6 +184,39 @@
         "responses": { "204": { "$ref": "#/components/responses/Options" } }
       }
     },
+    "/v1/timeline": {
+      "parameters": [
+        {
+          "name": "dataset", "in": "query", "required": true,
+          "description": "Annual archive series with reports and available_year fields.",
+          "schema": { "$ref": "#/components/schemas/Id" }, "example": "quebec-examine-history"
+        },
+        { "$ref": "#/components/parameters/Release" },
+        { "$ref": "#/components/parameters/BoundingBox" },
+        { "$ref": "#/components/parameters/Through" }
+      ],
+      "get": {
+        "tags": ["Observations"], "operationId": "getTimeline", "summary": "Count newly disclosed reports by year",
+        "description": "One annual series, ordered by first recorded dissemination year. Only supported years are returned. Missing years are not measured zeros. Sums include entire cells touching the box. Not a count of campaigns, discoveries or work done in that year.",
+        "responses": {
+          "200": {
+            "description": "Annual totals, or an empty years array when no cohorts qualify.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Timeline" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Observations"], "operationId": "headTimeline", "summary": "Check an archive query",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "404": { "$ref": "#/components/responses/HeadMissing" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Observations"], "operationId": "optionsTimeline", "summary": "Preflight an archive query",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
     "/v1/compare": {
       "parameters": [
         { "$ref": "#/components/parameters/Symbol" },
@@ -227,9 +262,11 @@
     "/v1/observations": {
       "parameters": [
         { "$ref": "#/components/parameters/Symbol" },
+        { "$ref": "#/components/parameters/Reference" },
+        { "$ref": "#/components/parameters/Through" },
         {
           "name": "dataset", "in": "query",
-          "description": "Restrict to one dataset. Required when release is supplied or neither spatial filter is present.",
+          "description": "Restrict to one dataset. Required with release, or in the absence of bbox, near, reference and through.",
           "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"
         },
         { "$ref": "#/components/parameters/Release" },
@@ -252,8 +289,8 @@
       "get": {
         "tags": ["Observations"],
         "operationId": "listObservations",
-        "summary": "Find regional bins by dataset, bounding box or distance",
-        "description": "Supply dataset, bbox or near. A dataset can be combined with one spatial filter. Without dataset a spatial search spans current releases. Use release only with dataset. Ordered by dataset then observation ID, both ascending, not by distance. For a reproducible query, obtain the release from the dataset first.\n\n```js\nconst base = 'https://api.survey28.org/v1';\nconst { id, release } = await fetch(`${base}/datasets/nt-drilling`).then(r => r.json());\nconst params = new URLSearchParams({ dataset: id, release, limit: '1' });\nconst { data: [bin] } = await fetch(`${base}/observations?${params}`).then(r => r.json());\nconst [w, s, e, n] = bin.bbox;\nparams.set('near', [(w + e) / 2, (s + n) / 2].join(','));\nparams.set('radius_km', '100');\nparams.set('limit', '5');\nconst nearby = await fetch(`${base}/observations?${params}`).then(r => r.json());\n```",
+        "summary": "Find regional records by dataset, location, archive year or reference",
+        "description": "Supply dataset, bbox, near, reference or through. Use at most one spatial filter. All filters must match the same observation. Without dataset the search spans current releases. Use release only with dataset. Ordered by dataset then observation ID, both ascending, not by distance. For a reproducible query, obtain the release from the dataset first.\n\n```js\nconst base = 'https://api.survey28.org/v1';\nconst { id, release } = await fetch(`${base}/datasets/nt-drilling`).then(r => r.json());\nconst params = new URLSearchParams({ dataset: id, release, limit: '1' });\nconst { data: [bin] } = await fetch(`${base}/observations?${params}`).then(r => r.json());\nconst [w, s, e, n] = bin.bbox;\nparams.set('near', [(w + e) / 2, (s + n) / 2].join(','));\nparams.set('radius_km', '100');\nparams.set('limit', '5');\nconst nearby = await fetch(`${base}/observations?${params}`).then(r => r.json());\n```",
         "responses": {
           "200": {
             "description": "A page of regional observations. No matching observations, including for metadata-only sources, produces an empty data array and null next.",
@@ -372,6 +409,16 @@
         "description": "Exact case-sensitive chemical symbol from /v1/facets. On datasets and observations, match only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
         "schema": { "type": "string", "pattern": "^[A-Z][a-z]?$" }, "example": "Cu"
       },
+      "Reference": {
+        "name": "reference", "in": "query",
+        "description": "One exact, case-sensitive key returned in an observation’s references. Match the complete number including suffixes, never a substring. URL-encode it. A report may be one member of a cohort or sample history; it does not necessarily describe every measurement.",
+        "schema": { "$ref": "#/components/schemas/Reference" }, "example": "sigeom:GM 62155"
+      },
+      "Through": {
+        "name": "through", "in": "query",
+        "description": "Inclusive cutoff for properties.available_year, the year of first recorded archive dissemination. Only explicit availability qualifies, currently Québec EXAMINE annual cohorts. Other records are excluded, even if sampled or published earlier. This is not a snapshot of past database contents.",
+        "schema": { "type": "integer", "minimum": 1800, "maximum": 2099 }, "example": 1980
+      },
       "BoundingBox": {
         "name": "bbox", "in": "query", "style": "form", "explode": false,
         "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near or indexed=false.",
@@ -475,7 +522,7 @@
             "description": "Observation property names mapped to definitions and units."
           },
           "count": { "type": "integer", "minimum": 0, "description": "Number of regional observations, not sites or individual source records." },
-          "matched": { "type": "integer", "minimum": 1, "description": "Only in dataset searches with bbox or symbol. Number of regional records satisfying all supplied record filters, including boundary contacts. Count and download still cover the whole release." },
+          "matched": { "type": "integer", "minimum": 1, "description": "Only in dataset searches with bbox, symbol, reference or through. Number of regional records satisfying all supplied record filters, including boundary contacts. Count and download still cover the whole release." },
           "bbox": { "description": "Extent of the indexed bins, or null for a metadata pointer." },
           "download": { "description": "Immutable derived GeoParquet URL, or null for a metadata pointer." },
           "bytes": { "description": "Complete file size in bytes, or null without a file." },
@@ -500,6 +547,24 @@
             }
           }
         ]
+      },
+      "Timeline": {
+        "type": "object", "required": ["dataset", "release", "pinned", "years"],
+        "properties": {
+          "dataset": { "$ref": "#/components/schemas/Id" },
+          "release": { "$ref": "#/components/schemas/Release" },
+          "pinned": { "$ref": "#/components/schemas/HttpsUrl" },
+          "years": {
+            "type": "array", "items": {
+              "type": "object", "required": ["year", "reports", "cells"],
+              "properties": {
+                "year": { "type": "integer", "description": "First recorded dissemination year." },
+                "reports": { "type": "integer", "minimum": 1, "description": "New reports in that year, not cumulative." },
+                "cells": { "type": "integer", "minimum": 1, "description": "Contributing regional cells." }
+              }
+            }
+          }
+        }
       },
       "Comparison": {
         "type": "object", "required": ["bbox", "pinned", "signals", "overlaps"],
@@ -534,12 +599,18 @@
           }
         }
       },
+      "Reference": {
+        "type": "string", "maxLength": 200,
+        "pattern": "^(?:sigeom|ygs|bcgs|gard|usgs|commodity|wamex|legend:[a-z0-9][a-z0-9-]{0,95}):\\S.*$",
+        "description": "sigeom: Québec GM document; ygs: Yukon survey history; bcgs: British Columbia survey history; gard: reference number in the Gard compilation; usgs: Publications Warehouse ID (including prior editions); commodity: USGS commodity chapter; wamex: Western Australian A-number; legend:dataset:code: map-local label, not a global formation ID."
+      },
       "Observation": {
-        "type": "object", "required": ["dataset", "release", "id", "bbox", "properties"],
+        "type": "object", "required": ["dataset", "release", "id", "bbox", "references", "properties"],
         "properties": {
           "dataset": { "$ref": "#/components/schemas/Id" },
           "release": { "$ref": "#/components/schemas/Release" },
           "id": { "$ref": "#/components/schemas/Id", "description": "Observation ID within this dataset and release." },
+          "references": { "type": "array", "items": { "$ref": "#/components/schemas/Reference" }, "description": "Typed links derived from the source properties. Pass one verbatim as reference to listDatasets or listObservations. An empty list means no indexed links." },
           "bbox": { "$ref": "#/components/schemas/Box" },
           "properties": { "type": "object", "additionalProperties": true, "description": "Release-specific regional values. Look up meanings and units in the pinned dataset's fields. Do not interpret missing values as zero." }
         }

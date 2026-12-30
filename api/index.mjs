@@ -16,11 +16,16 @@ const discovery = {
     dataset: `${base}/datasets/nt-drilling`,
     releases: `${base}/datasets/nt-drilling/releases`,
     observations: `${base}/observations?dataset=nt-drilling&limit=5`,
+    reference: `${base}/datasets?reference=sigeom:GM%2062155`,
+    history: `${base}/observations?dataset=quebec-examine-history&through=1980&limit=3`,
+    timeline: `${base}/timeline?dataset=quebec-examine-history&through=1980`,
     compare: `${base}/compare?bbox=118.5,-26.5,119,-26&signals=au-mineral-occurrences:records,ga-gravity-201063:bouguer_median`,
   },
   usage: [
-    'No API key required. Search datasets with q, topic, region, indexed, bbox or symbol. Follow next for more results.',
-    'With bbox or symbol, matched counts the records passing both filters; count covers the entire release.',
+    'No API key required. Search datasets with q, topic, region, indexed, bbox, symbol, reference or through. Follow next for more results.',
+    'With record filters, matched counts records passing all filters; count covers the entire release.',
+    'Follow an observation’s references one at a time with reference on datasets or observations. These are exact archive, study or local legend keys, not spatial joins.',
+    'through=YYYY includes only records with an explicit available_year no later than YYYY. This dates archive dissemination, not discovery or availability of later interpretations.',
     'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
     'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
     'Compare two to four datasets at /v1/compare with bbox and signals=dataset:field,dataset:field. Save pinned for reproduction.',
@@ -35,10 +40,10 @@ async function api(request, url, env, ctx) {
   }
 
   const query = parseQuery(url);
-  const { q, bbox, near, release } = query.filters;
+  const { q, bbox, near, reference, release } = query.filters;
   // Don't store free-text or location searches. Only populate the edge cache
   // from successful public first-page GETs, never ranges, errors or files.
-  const privateRequest = q || bbox || near || request.headers.has('Authorization') ||
+  const privateRequest = q || bbox || near || reference || request.headers.has('Authorization') ||
     /\bno-store\b/i.test(request.headers.get('Cache-Control'));
   const cacheable = !privateRequest && request.method === 'GET' && !query.after &&
     !request.headers.has('Range') && !/\bno-cache\b/i.test(request.headers.get('Cache-Control'));

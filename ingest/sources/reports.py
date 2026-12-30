@@ -263,7 +263,7 @@ def _relations(path, refs):
     return work, blocked, maps
 
 
-def _quebec(session, directory, today):
+def _quebec_documents(session, directory, today):
     meta = _citation(session, '7dcb80a6-eb36-47fd-88d7-5f61562cc48a', 'qc-cc-by',
                      'Géologie Québec, Ministère des Ressources naturelles et des Forêts',
                      'Québec EXAMINE: industry exploration reports, maps and survey methods',
@@ -301,6 +301,11 @@ def _quebec(session, directory, today):
             tags.add('with_map_details')
         return r.AN_PUBL, r.DATE_PREM_DIFS.year, tags, (r.NOMB_PAGE, r.NOMB_TROU_SOND)
 
+    return meta, sha, data, geometry, classify
+
+
+def _quebec(session, directory, today):
+    meta, sha, data, geometry, classify = _quebec_documents(session, directory, today)
     return _regional(meta, sha, 'https://sigeom.mines.gouv.qc.ca/signet/classes/I1102_examine?l=F', (
         'Adapted from Document Examine, Données Québec (2018), SIGÉOM GeoPackage. E6E02 QERDEM industry GM '
         'documents with released, localizable footprints, excluding large-survey flags. Preserve NUMR_RAPR '

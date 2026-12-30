@@ -32,17 +32,29 @@ function text(name, value) {
   return value;
 }
 
-function catalog({ q, topic, region, indexed, bbox, symbol }) {
+function evidence({ reference, through }) {
+  reference = text('reference', reference);
+  if (reference && !/^(?:sigeom|bcgs|ygs|gard|usgs|commodity|wamex|legend:[a-z0-9][a-z0-9-]{0,95}):\S.*$/u.test(reference)) {
+    invalid('Use a reference from an observation, such as sigeom:GM 62155.');
+  }
+  if (through !== undefined && !/^(?:18|19|20)\d{2}$/.test(through)) {
+    invalid('through must be an inclusive archive year from 1800 to 2099.');
+  }
+  return { reference, through: through === undefined ? undefined : Number(through) };
+}
+
+function catalog(params) {
+  const { q, topic, region, indexed, bbox, symbol } = params;
   if (indexed !== undefined && indexed !== 'true' && indexed !== 'false') {
     invalid('indexed must be true or false.');
   }
-  if (indexed === 'false' && (bbox !== undefined || symbol !== undefined)) {
-    invalid('Metadata-only records cannot be filtered by bbox or symbol.');
+  if (indexed === 'false' && [bbox, symbol, params.reference, params.through].some(v => v !== undefined)) {
+    invalid('Metadata-only records cannot be filtered by bbox, symbol, reference or through.');
   }
   return {
     q: text('q', q), topic: text('topic', topic), region: text('region', region),
     indexed: indexed === undefined ? undefined : indexed === 'true',
-    bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol),
+    bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol), ...evidence(params),
   };
 }
 
@@ -95,14 +107,20 @@ function comparison(query) {
   return { kind: 'compare', filters: { bbox, signals, symbol: chemicalSymbol(query.symbol) } };
 }
 
-function observations({ dataset, release, bbox, near, radius_km, symbol }) {
+function observations(params) {
+  const { dataset, release, bbox, near, radius_km, symbol } = params;
   if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
   if (release !== undefined && !dataset) invalid('release requires dataset.');
   if (bbox !== undefined && near !== undefined) invalid('Use either bbox or near, not both.');
   if (radius_km !== undefined && near === undefined) invalid('radius_km requires near.');
-  if (!dataset && bbox === undefined && near === undefined) invalid('Supply dataset, bbox or near.');
+  if (!dataset && [bbox, near, params.reference, params.through].every(v => v === undefined)) {
+    invalid('Supply dataset, bbox, near, reference or through.');
+  }
 
-  const filters = { dataset, release: validateRelease(release), bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol) };
+  const filters = {
+    dataset, release: validateRelease(release), bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol),
+    ...evidence(params),
+  };
   if (near !== undefined) {
     filters.near = coordinates(near, 'near', 2);
     const radius = radius_km ?? '50';
@@ -145,12 +163,17 @@ export function parseQuery(url) {
     return { kind: 'facets', filters: {} };
   }
   if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals', 'symbol']));
+  if (url.pathname === '/v1/timeline') {
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'through']);
+    if (!params.dataset) invalid('Supply an archive dataset.');
+    return { kind: 'timeline', filters: observations(params) };
+  }
   if (url.pathname === '/v1/datasets') {
-    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'symbol', 'limit', 'cursor']);
+    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'symbol', 'reference', 'through', 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {
-    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'limit', 'cursor']);
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'reference', 'through', 'limit', 'cursor']);
     return list('observations', observations(params), params);
   }
   const match = /^\/v1\/datasets\/([^/]+)(\/releases)?$/.exec(url.pathname);
@@ -216,6 +239,13 @@ function comparisonResult(url, filters, data) {
 export function page(url, { kind, limit, filters, after }, data) {
   if (kind === 'facets') return data[0];
   if (kind === 'compare') return comparisonResult(url, filters, data);
+  if (kind === 'timeline') {
+    const [archive] = data;
+    if (!archive) notFound('Dataset or release not found.');
+    if (!archive.years) invalid('Choose annual disclosure cohorts with available_year and reports.');
+    url.searchParams.set('release', archive.release);
+    return { ...archive, pinned: url.href };
+  }
   if (kind === 'dataset' || (kind === 'releases' && !after)) {
     if (!data.length) notFound('Dataset or release not found.');
     if (kind === 'dataset') return data[0];
