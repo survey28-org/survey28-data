@@ -67,6 +67,27 @@ function boundingBox(value) {
   return box;
 }
 
+function comparison(query) {
+  const bbox = boundingBox(query.bbox);
+  if (!bbox) invalid('Supply a bbox to compare signals.');
+  const [w, s, e, n] = bbox;
+  if ((w > e ? 360 - w + e : e - w) > 10 || n - s > 10) {
+    invalid('Compare an area up to 10° wide and 10° high.');
+  }
+  const specs = query.signals?.split(',');
+  if (!specs || specs.length < 2 || specs.length > 4) invalid('Choose two to four signals.');
+  const ids = new Set();
+  const signals = specs.map(spec => {
+    const match = /^([^@:]+)(?:@([^@:]+))?:([a-z][a-z0-9_]*)$/.exec(spec);
+    if (!match || !idPattern.test(match[1])) invalid('Use dataset:field or dataset@release:field.');
+    const [, dataset, release, field] = match;
+    if (ids.has(dataset)) invalid('Choose a different dataset for each signal.');
+    ids.add(dataset);
+    return { dataset, release: validateRelease(release), field };
+  });
+  return { kind: 'compare', filters: { bbox, signals } };
+}
+
 function observations({ dataset, release, bbox, near, radius_km }) {
   if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
   if (release !== undefined && !dataset) invalid('release requires dataset.');
@@ -116,6 +137,7 @@ export function parseQuery(url) {
     if (url.search) invalid('This endpoint takes no parameters.');
     return { kind: 'facets', filters: {} };
   }
+  if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals']));
   if (url.pathname === '/v1/datasets') {
     const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
@@ -133,8 +155,55 @@ export function parseQuery(url) {
   return { kind: 'dataset', filters: { dataset, release: validateRelease(release) } };
 }
 
+// Intersect the original rectangles, never their centres or resampled values.
+// Latitude bands limit candidate joins. Only emit a pair in the first band
+// of its intersection, even if a coarse cell extends over several bands.
+function overlaps([west, south, east, north], signals) {
+  const windows = west < east ? [[west, east]] : [[west, 180], [-180, east]];
+  let parts = windows.filter(([w, e]) => w < e).map(([w, e]) => ({ w, e, s: south, n: north, ids: [] }));
+  for (const { cells } of signals) {
+    if (!parts.length) break;
+    const bands = new Map();
+    for (const [id, cell] of Object.entries(cells)) {
+      const [, s, , n] = cell.bbox;
+      for (let y = Math.floor(Math.max(s, south)); y < Math.min(n, north); y++) {
+        if (!bands.has(y)) bands.set(y, []);
+        bands.get(y).push([id, cell.bbox]);
+      }
+    }
+    const next = [];
+    for (const part of parts) {
+      for (let y = Math.floor(part.s); y < part.n; y++) {
+        const band = bands.get(y);
+        if (!band) continue;
+        for (const [id, box] of band) {
+          if (part.w >= box[2] || part.e <= box[0]) continue;
+          const s = Math.max(part.s, box[1]);
+          const n = Math.min(part.n, box[3]);
+          if (s >= n || Math.floor(s) !== y) continue;
+          next.push({ w: Math.max(part.w, box[0]), e: Math.min(part.e, box[2]), s, n, ids: [...part.ids, id] });
+        }
+      }
+    }
+    parts = next;
+  }
+  return parts.sort((a, b) => b.n - a.n || a.w - b.w).map(p => p.ids);
+}
+
+function comparisonResult(url, filters, data) {
+  const { bbox } = filters;
+  if (data.length !== filters.signals.length) notFound('Dataset or release not found.');
+  const signals = data.map(({ field, cells, ...dataset }) => {
+    if (!Object.hasOwn(dataset.fields, field)) invalid(`No field ${field} in ${dataset.id}.`);
+    return { dataset, field, cells };
+  });
+  url.searchParams.set('signals', signals.map(({ dataset: d, field }) => `${d.id}@${d.release}:${field}`).join(','));
+  return { bbox, pinned: url.href, signals, overlaps: overlaps(bbox, signals) };
+}
+
 export function page(url, { kind, limit, filters, after }, data) {
   if (kind === 'facets') return data[0];
+  if (kind === 'compare') return comparisonResult(url, filters, data);
   if (kind === 'dataset' || (kind === 'releases' && !after)) {
     if (!data.length) notFound('Dataset or release not found.');
     if (kind === 'dataset') return data[0];

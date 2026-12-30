@@ -14,6 +14,16 @@ curl -fsS 'https://api.survey28.org/v1/observations?bbox=130,-22,135,-18&limit=3
 
 For reproducible analysis, save the dataset ID and release. Request `/v1/datasets/{id}?release={release}` and `/v1/observations?dataset={id}&release={release}`. Follow `next` verbatim until null. Unpinned searches follow current data and may change between requests. Check `bytes` before downloading and `sha256` afterward. Read the field definitions, units, coverage and suppression rules in the pinned metadata. Cite the original publisher, source, publication and retrieval dates, license and Survey 28 release. The MIT license covers this code, **not** third-party data.
 
+## Compare a region
+
+[Try Glengarry, Western Australia](https://survey28.org/data/catalog?bbox=118,-27.25,120,-25.75&signals=au-mineral-occurrences:records,doi-10-4225-25-589c621eabc29:median_nt,ga-gravity-201063:bouguer_median). Pick one field from each of two to four datasets in a box up to 10° wide and high.
+
+```sh
+curl -fsS 'https://api.survey28.org/v1/compare?bbox=118.5,-26.5,119,-26&signals=au-mineral-occurrences:records,ga-gravity-201063:bouguer_median'
+```
+
+Save `pinned` to repeat the same comparison. Each row in `overlaps` is a list of original cell IDs in signal order; `signals[i].cells[row[i]]` gives its value and whole bounds. The cells must share positive area inside the box. Coarse cells can recur across rows without becoming new samples. A null is not zero, and overlap does not establish independence, correlation or mineral potential.
+
 ## Sources
 
 | Adapter | What it provides |

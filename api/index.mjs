@@ -16,11 +16,13 @@ const discovery = {
     dataset: `${base}/datasets/nt-drilling`,
     releases: `${base}/datasets/nt-drilling/releases`,
     observations: `${base}/observations?dataset=nt-drilling&limit=5`,
+    compare: `${base}/compare?bbox=118.5,-26.5,119,-26&signals=au-mineral-occurrences:records,ga-gravity-201063:bouguer_median`,
   },
   usage: [
     'No API key required. Search datasets with q, topic, region, indexed or bbox. Follow next for more results.',
     'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
     'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
+    'Compare two to four datasets at /v1/compare with bbox and signals=dataset:field,dataset:field. Save pinned for reproduction.',
     'Check each dataset’s source, license, field definitions and methodology before using the data.',
   ],
 };

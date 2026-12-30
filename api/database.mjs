@@ -104,7 +104,27 @@ function observations(sql, { filters: { dataset, release, bbox, near, radius }, 
     order by o.dataset, o.id limit ${limit + 1}`;
 }
 
-const queries = { datasets, dataset, releases, observations, facets };
+function compare(sql, { filters: { signals, bbox } }) {
+  const [w, s, e, n] = bbox;
+  // One statement resolves the release pointers and their native cells in the
+  // same snapshot. Keep only the requested value from each observation.
+  return sql`select ${metadata(sql)}, pick->>'field' as field,
+    coalesce((select json_object_agg(o.id, json_build_object(
+      'bbox', json_build_array(o.west, o.south, o.east, o.north),
+      'value', o.properties->(pick->>'field')))
+      from observations o
+      where (o.dataset, o.release) = (r.dataset, r.release)
+        and ${intersects(sql, bbox)}
+        and o.north > ${s} and o.south < ${n}
+        and ${w < e ? sql`o.east > ${w} and o.west < ${e}` : sql`(o.east > ${w} or o.west < ${e})`}),
+      '{}'::json) as cells
+    from jsonb_array_elements(${sql.json(signals)}) with ordinality as selection(pick, pos)
+    join releases r on r.dataset = pick->>'dataset'
+      and r.release = coalesce(pick->>'release', (select release from datasets where id = pick->>'dataset'))
+    order by pos`;
+}
+
+const queries = { datasets, dataset, releases, observations, facets, compare };
 
 export async function readRows(env, ctx, query) {
   const sql = postgres(env.HYPERDRIVE.connectionString, {

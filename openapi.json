@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Survey 28 Data",
-    "version": "1.0.0",
+    "version": "1.2.0",
     "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. For bulk analysis use the dataset's `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL; following it preserves the filters and position, not a snapshot."
   },
   "servers": [{ "url": "https://api.survey28.org" }],
@@ -178,6 +178,47 @@
       },
       "options": {
         "tags": ["Catalog"], "operationId": "optionsReleases", "summary": "Preflight a release history query",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/compare": {
+      "parameters": [
+        {
+          "name": "bbox", "in": "query", "required": true, "style": "form", "explode": false,
+          "description": "WGS84 west,south,east,north. Up to 10 degrees wide and high. West greater than east crosses the antimeridian. Unlike catalog searches, touching edges alone do not count.",
+          "schema": { "$ref": "#/components/schemas/Box" }, "example": [118.5, -26.5, 119, -26]
+        },
+        {
+          "name": "signals", "in": "query", "required": true, "style": "form", "explode": false,
+          "description": "Two to four comma-separated selections on distinct indexed datasets, in display order. Use dataset:field for current or dataset@release:field for a pinned selection. Fields come from the selected release.",
+          "schema": {
+            "type": "array", "minItems": 2, "maxItems": 4, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,95}(@[0-9a-f]{16})?:[a-z][a-z0-9_]*$" }
+          },
+          "example": ["au-mineral-occurrences:records", "ga-gravity-201063:bouguer_median"]
+        }
+      ],
+      "get": {
+        "tags": ["Observations"],
+        "operationId": "compareSignals",
+        "summary": "Match fields from distinct datasets over a region",
+        "description": "Returns one bounded result without pagination. Each signal contains its pinned release and the original whole cells with positive area inside bbox. Each overlap identifies one cell from every signal that shares positive area in the region. A coarse cell may appear in many overlaps: do not treat these as independent samples, add their values, or infer local mineralization. No interpolation, aggregation or scoring. A null value is missing, not zero.",
+        "responses": {
+          "200": {
+            "description": "Signals in request order. No shared coverage is a successful result with empty overlaps.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Comparison" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Observations"], "operationId": "headComparison", "summary": "Check an area comparison",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "404": { "$ref": "#/components/responses/HeadMissing" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Observations"], "operationId": "optionsCompare", "summary": "Preflight a comparison",
         "responses": { "204": { "$ref": "#/components/responses/Options" } }
       }
     },
@@ -363,7 +404,7 @@
       "Longitude": { "type": "number", "minimum": -180, "maximum": 180 },
       "Latitude": { "type": "number", "minimum": -90, "maximum": 90 },
       "Box": {
-        "description": "WGS84 decimal degrees, in west, south, east, north order. Response envelopes have west < east and south < north.",
+        "description": "WGS84 decimal degrees, in west, south, east, north order. Cell and dataset envelopes have west < east and south < north. A query box may cross the antimeridian.",
         "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" },
         "prefixItems": [
           { "$ref": "#/components/schemas/Longitude" }, { "$ref": "#/components/schemas/Latitude" },
@@ -449,6 +490,38 @@
             }
           }
         ]
+      },
+      "Comparison": {
+        "type": "object", "required": ["bbox", "pinned", "signals", "overlaps"],
+        "properties": {
+          "bbox": { "$ref": "#/components/schemas/Box" },
+          "pinned": { "$ref": "#/components/schemas/HttpsUrl", "description": "Reproducible comparison request with every dataset release fixed." },
+          "signals": {
+            "type": "array", "minItems": 2, "maxItems": 4,
+            "items": {
+              "type": "object", "required": ["dataset", "field", "cells"],
+              "properties": {
+                "dataset": { "$ref": "#/components/schemas/Dataset" },
+                "field": { "type": "string", "description": "Key in dataset.fields for the selected property, its definition and unit." },
+                "cells": {
+                  "type": "object", "description": "Native records keyed by observation ID, including records that have no overlap with the other signals.",
+                  "propertyNames": { "$ref": "#/components/schemas/Id" },
+                  "additionalProperties": {
+                    "type": "object", "required": ["bbox", "value"],
+                    "properties": {
+                      "bbox": { "$ref": "#/components/schemas/Box" },
+                      "value": { "description": "Original field value, including null when not reported." }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "overlaps": {
+            "type": "array", "description": "One tuple of cell IDs per shared intersection. For each tuple row, read signals[i].cells[row[i]]. May include cells with null values.",
+            "items": { "type": "array", "minItems": 2, "maxItems": 4, "items": { "$ref": "#/components/schemas/Id" } }
+          }
+        }
       },
       "Observation": {
         "type": "object", "required": ["dataset", "release", "id", "bbox", "properties"],

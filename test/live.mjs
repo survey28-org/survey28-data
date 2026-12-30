@@ -129,6 +129,60 @@ test('Public contract, browser access and structured client errors', async () =>
   ]) await failure(url(`${observations}?${query}`));
 });
 
+test('Compare pinned surveys at native resolutions without counting shared borders', async () => {
+  const path = '/v1/compare';
+  const bbox = '118.5,-26.5,119,-26';
+  const picks = [
+    'ckan-0005259a-00a4-4639-b266-bfd4e6cd94b9@a02de7d855829ba4:fault_shear_km',
+    'doi-10-4225-25-589c621eabc29@3114397e236ec556:median_nt',
+    'ga-gravity-201063@181875d9a73bf023:bouguer_median',
+    'global-mrds@b942ba763f3a7046:records',
+  ];
+  const target = url(path, { bbox, signals: picks.join(',') });
+  await preflight(target);
+  assert.equal((await request(target, 200, 'HEAD')).headers.get('cache-control'), 'no-store');
+  const result = await json(target);
+  assert.deepEqual(result.bbox, bbox.split(',').map(Number));
+  assert.deepEqual(result.signals.map(s => Object.keys(s.cells).length), [4, 4, 4, 1]);
+  assert.equal(result.overlaps.length, 4);
+  assert.deepEqual(await json(apiLink(result.pinned)), result);
+  for (const [i, { dataset: d, field, cells }] of result.signals.entries()) {
+    dataset(d, true);
+    assert.equal(`${d.id}@${d.release}:${field}`, picks[i]);
+    const { data } = await page(url(observations, { dataset: d.id, release: d.release, bbox }));
+    const expected = data.filter(({ bbox: [w, s, e, n] }) => w < 119 && e > 118.5 && s < -26 && n > -26.5);
+    assert.deepEqual(cells, Object.fromEntries(expected.map(row =>
+      [row.id, { bbox: row.bbox, value: row.properties[field] }])));
+    assert.deepEqual(new Set(result.overlaps.map(row => row[i])), new Set(Object.keys(cells)));
+  }
+  for (const row of result.overlaps) {
+    const boxes = row.map((id, i) => result.signals[i].cells[id].bbox);
+    assert.deepEqual(boxes[0], boxes[1]);
+    assert.deepEqual(boxes[1], boxes[2]);
+    assert.deepEqual(boxes[3], [118, -27, 119, -26]);
+  }
+
+  const nullable = await json(url(path, { bbox: '-115.25,52,-115,52.25',
+    signals: 'ckan-00d7bdbe-e110-4d15-85ef-be589e497db4@8845ffcfef640da9:depth_median,emag2:median' }));
+  assert.equal(nullable.signals[0].cells['q461-208'].value, null);
+  assert.equal(nullable.overlaps.length, 1);
+  assert.deepEqual(await json(apiLink(nullable.pinned)), nullable);
+  const wrapped = await json(url(path, { bbox: '179,-40,-179,-37', signals: 'emag2:median,nt-drilling:holes' }));
+  assert.deepEqual(wrapped.overlaps, []);
+  const longitudes = Object.values(wrapped.signals[0].cells).map(c => c.bbox[0]);
+  assert.ok(longitudes.includes(179) && longitudes.includes(-180));
+  assert.deepEqual(wrapped.signals[1].cells, {});
+  const pair = picks.slice(0, 2).join(',');
+  for (const args of [
+    { signals: pair }, { bbox }, { bbox: '0,0,10.01,5', signals: pair }, { bbox: '175,0,-174,1', signals: pair },
+    { bbox, signals: picks[0] }, { bbox, signals: [...picks, 'emag2:median'].join(',') },
+    { bbox, signals: 'emag2:median,emag2:iqr' }, { bbox, signals: 'emag2:bad_field,nt-drilling:holes' },
+    { bbox, signals: 'emag2@bad:median,nt-drilling:holes' }, { bbox, signals: 'emag2:median,nt-drilling:holes:x' },
+    { bbox, signals: pair, limit: 3 },
+  ]) await failure(url(path, args));
+  await failure(url(path, { bbox, signals: 'emag2@0000000000000000:median,nt-drilling:holes' }), 404, 'not_found');
+});
+
 test('Current catalog, versioned regional evidence and GeoParquet delivery', async t => {
   // A CDN hit must not stretch the freshness period of a changing catalog
   // to hours, leaving totals behind recently promoted releases.
