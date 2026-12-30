@@ -14,6 +14,8 @@ curl -fsS 'https://api.survey28.org/v1/observations?bbox=130,-22,135,-18&limit=3
 
 For reproducible analysis, save the dataset ID and release. Request `/v1/datasets/{id}?release={release}` and `/v1/observations?dataset={id}&release={release}`. Follow `next` verbatim until null. Unpinned searches follow current data and may change between requests. Check `bytes` before downloading and `sha256` afterward. Read the field definitions, units, coverage and suppression rules in the pinned metadata. Cite the original publisher, source, publication and retrieval dates, license and Survey 28 release. The MIT license covers this code, **not** third-party data.
 
+To [find copper assays in a region](https://survey28.org/data/catalog?bbox=-120,35,-115,40&assay=Cu), query `/v1/datasets?bbox=-120,35,-115,40&symbol=Cu`. `matched` counts regional records with that element touching or overlapping the box, not mentions in a title. Use either record filter or both. `count` and the GeoParquet file describe the whole release. Pass the same filters with `dataset` and `release` to `/v1/observations` to inspect the matching records.
+
 ## Compare a region
 
 [Try Glengarry, Western Australia](https://survey28.org/data/catalog?bbox=118,-27.25,120,-25.75&signals=au-mineral-occurrences:records,doi-10-4225-25-589c621eabc29:median_nt,ga-gravity-201063:bouguer_median). Pick one field from each of two to four datasets in a box up to 10° wide and high.
@@ -26,6 +28,8 @@ Save `pinned` to repeat the same comparison. Each row in `overlaps` is a list of
 
 Filter [assays by element](https://api.survey28.org/v1/observations?dataset=global-whole-rock-assays&symbol=Cu&limit=5) with `symbol=Cu` or another symbol from `/v1/facets`. On `/v1/compare` the filter keeps companion maps and only pairs assays for the same element. Read each cell’s `context` for methods, periods, studies or sheet names. Dates and sample materials are not matched. If an intermediate join exceeds 5,000 matches, choose a smaller area or one element.
 
+[Compare Québec reports, drilling and bedrock](https://survey28.org/data/catalog?bbox=-79,47,-78,48&signals=ckan-7dcb80a6-eb36-47fd-88d7-5f61562cc48a:reports,ckan-2f367972-7a55-47f9-aaa6-6d3939b7136f:holes,ckan-d4f80bd3-17e3-a7e8-4bfe-d22a430678d5:mafic_volcanic_km2). `first_publication_year` describes the documents, `first_dissemination_year` their first recorded dissemination and `first_drill_year` the holes. A spatial match does not identify the report for a particular hole. Report counts refer to catalogue numbers, not PDFs, discoveries or independent campaigns.
+
 ## Sources
 
 | Adapter | What it provides |
@@ -37,8 +41,16 @@ Filter [assays by element](https://api.survey28.org/v1/observations?dataset=glob
 | `bedrock` | Western Australia 1:100,000 geological maps. Surface units, area by rock descriptions and mapped fault and shear traces. Legend categories overlap. |
 | `gravity` | Geoscience Australia land surveys. Regional distributions of paired Bouguer and free-air gravity anomalies at stations selected for gridding, including support and limited-control counts. |
 | `airborne` | Geoscience Australia total magnetic intensity survey grids. Percentiles, variability and valid-node support. Sampled grid nodes are not independent flight measurements. |
+| `tellus` | [Ireland, Merge2022](https://gsi.ie/data-and-maps/geophysics/): magnetic anomaly, vertical and tilt derivatives and two modelled resistivity channels. Contains Irish Public Sector Data (Geological Survey Ireland) licensed under a [Creative Commons Attribution 4.0 International (CC BY 4.0) licence](https://creativecommons.org/licenses/by/4.0/). Contains UK public sector information (Geological Survey of Northern Ireland) licensed under the [UK Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). |
 | `alberta` | Lake bathymetry from Alberta's published contours. Depths describe surveyed lines rather than the lake floor between them. |
 | `nt` | Regional drilling evidence from the Northern Territory Geological Survey. |
+| `reports` | Canadian exploration archives: Québec SIGÉOM EXAMINE, Yukon assessment and YMEP reports and New Brunswick Reports of Work. Publication, filing and release dates have different meanings. The index licence does not cover report attachments. |
+| `filings` | Western Australian WAMEX, Queensland GSQ, TasExplor and three NZP&M series. Report periods, archive tags and document counts, not work locations. Crown Copyright: New Zealand Petroleum and Minerals, Ministry of Business, Innovation and Employment 2019. Pass on the [source metadata](https://gis.nzpam.govt.nz/server/rest/services/Public/GeodataCatalogue_Layers/MapServer/info/iteminfo?f=pjson); information may be out of date. |
+| `flights` | USGS [digital aeromagnetic profiles](https://pubs.usgs.gov/of/2002/ofr-02-361/mag_home.html) and [Alaska profiles](https://pubs.usgs.gov/of/1999/ofr-99-0503/REPORT.HTM). Compare like channels and magnetic datums. Acquisition dates and line coverage are provided per component. |
+| `laboratory` | British Columbia and Yukon regional sediment chemistry and Québec SIGÉOM outcrop and erratic assays linked to EXAMINE assessments. Separate analytical methods, source reports and manual versus automated compilation. Bounds reflect reporting limits, not statistical uncertainty. |
+| `sediments` | [Southeast Ireland lithium and Tellus sediment chemistry](https://data.gov.ie/dataset/66ba24fb-46c4-4246-a9c4-b4a4d2649a94) and [shallow topsoil](https://data.gov.ie/dataset/7520bfe1-d548-4ffb-bdd8-18cc534df855). Uses published values, including substitutions. Contains Irish Public Sector Data (Geological Survey Ireland) licensed under a [Creative Commons Attribution 4.0 International (CC BY 4.0) licence](https://creativecommons.org/licenses/by/4.0/). |
+| `cordillera` | Geological units, ages and structural traces from SEGEMAR (Argentina), Servicio Geológico Colombiano and USGS maps of the Caribbean and Greater Antilles. Map codes belong to individual legends. |
+| `tethys` | Geological units, structures and subsurface contours across South and Central Asia, Northeast China, Myanmar and Japan. Includes the [Seamless Digital Geological Map of Japan V2](https://gbank.gsj.jp/seamless/) from the Geological Survey of Japan, AIST. Cells can contain several mapped units or trace types. |
 | `geochemistry` | USGS soil chemistry at matched depths, with bounds for censored results. |
 | `water` | USGS groundwater depths and changes at matched wells and months. |
 | `magnetics` | NOAA EMAG2v3 magnetic anomaly levels, variability and coverage at 4 km altitude. |
@@ -65,6 +77,8 @@ node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" airborne
 Run one publishing command at a time. Each invocation rotates the upload token and obtains a short-lived database role, with no account credentials in the compute job. It streams approved originals to private R2 blocks and records their order in a private manifest. Source files with unsuitable redistribution terms or sensitive content need not be retained. The manifest includes the recipe hash, source attribution, release IDs, file checksums and observation counts. Record the manifest key printed by each run.
 
 Each adapter is a **complete snapshot**. The loader stages its records, uploads immutable artifacts, then commits the index and current pointers together. Missing IDs leave current search; pinned history remains readable. An incomplete catalog harvest fails rather than retiring missing publishers. A later run can restore an older release without duplicating its rows. There is no standing VM. Refreshes are operator-triggered; CI checks availability, it does not publish data.
+
+To promote an already reviewed remote build without re-fetching the publisher, use a **trusted, operator-controlled** Colab runtime with this checkout and the pinned requirements installed in `/content`. Run `python -m ingest.release tellus tellus` there. After inspecting the results, use `node ops/refresh.mjs --session "$SESSION" "tellus@$MANIFEST_SHA256"` locally with the full manifest hash printed by the build. Supply multiple `source@hash` pairs for multiple workspaces. The command checks the manifests, adapter, release writer, requirements and derived files without publishing. Attached workspaces cannot contain `raw/`. Add `--publish --org "$PLANETSCALE_ORG"` only after all writers have stopped and you have reviewed the code, rights and outputs. A digest identifies a build, not a trustworthy runtime. The attached session remains yours to stop.
 
 ### Add a publisher
 

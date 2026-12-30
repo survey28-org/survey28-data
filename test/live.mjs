@@ -257,6 +257,23 @@ test('Compare pinned surveys at native resolutions without counting shared borde
   await failure(url(path, { bbox, signals: 'emag2@0000000000000000:median,nt-drilling:holes' }), 404, 'not_found');
 });
 
+test('A drilling date is distinct from the period covered by a report', async () => {
+  const observations = [
+    ['-78.99,47.26,-78.8,47.49', 'ckan-2f367972-7a55-47f9-aaa6-6d3939b7136f@b984fc278dc1f4d1',
+      'cell-404-549', 'drill', 1944, 2021],
+    ['118.05,-26.95,118.2,-26.8', 'ckan-b1fbb22b-bd3f-419f-a577-e2bcb9e6c90c@0078a738a9c6de8f',
+      'cell-1192-252', 'period_end', 1997, 2026],
+  ];
+  for (const [bbox, edition, cell, clock, first, last] of observations) {
+    const result = await json(url('/v1/compare', { bbox, signals: `${edition}:holes,emag2:median` }));
+    const context = result.signals[0].cells[cell].context;
+    assert.equal(context[`first_${clock}_year`], first);
+    assert.equal(context[`last_${clock}_year`], last);
+    const other = clock === 'drill' ? 'first_period_end_year' : 'first_drill_year';
+    assert.ok(!Object.hasOwn(context, other));
+  }
+});
+
 test('Current catalog, versioned regional evidence and GeoParquet delivery', async t => {
   // A CDN hit must not stretch the freshness period of a changing catalog
   // to hours, leaving totals behind recently promoted releases.

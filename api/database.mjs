@@ -151,7 +151,21 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
           'symbol', o.properties->'symbol', 'method', o.properties->'method',
           'study', o.properties->'study', 'study_year', o.properties->'study_year', 'origin', o.properties->'origin',
           'medium', o.properties->'medium', 'country', o.properties->'country',
+          'reports', o.properties->'reports', 'report_year', o.properties->'report_year',
+          'capture', o.properties->'capture', 'method_code', o.properties->'method_code',
+          'source_field', o.properties->'source_field',
+          'first_year', o.properties->'first_year', 'last_year', o.properties->'last_year',
           'positions', o.properties->'positions', 'sites', o.properties->'sites'))
+        when o.properties ? 'flown' then jsonb_build_object(
+          'component', o.properties->'component', 'channel', o.properties->'channel',
+          'flown', o.properties->'flown', 'positions', o.properties->'positions')
+        when r.topic in ('Drilling', 'Exploration reports') then coalesce((
+          select jsonb_object_agg(key, value) from jsonb_each(o.properties)
+          where value <> 'null'::jsonb and (key in ('positions', 'sites', 'dated_holes')
+            or key ~ '^(first|last|earliest|latest)_[a-z_]+_year$')), '{}'::jsonb)
+        when r.topic = 'Geology' then coalesce((
+          select jsonb_object_agg(key, value) from jsonb_each(o.properties)
+          where jsonb_typeof(value) = 'string' or key in ('unit_number', 'level')), '{}'::jsonb)
         when o.properties ? 'sheet' then jsonb_build_object('sheet', o.properties->'sheet')
         when o.properties ? 'year' then jsonb_build_object('year', o.properties->'year')
         when o.properties ? 'start_year' then jsonb_build_object(

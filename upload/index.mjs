@@ -16,8 +16,9 @@ export default {
         !/^[\x20-\x7e]+$/.test(auth) || !crypto.subtle.timingSafeEqual(utf8.encode(auth), utf8.encode(expected))) {
       return new Response(null, { status: 403 })
     }
-    if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: 'PUT' } })
     const path = new URL(request.url).pathname.slice(1)
+    if (!path && request.method === 'HEAD') return new Response(null, { status: 204 })
+    if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { Allow: path ? 'PUT' : 'PUT, HEAD' } })
     const sha256 = request.headers.get('x-content-sha256')
     const isRelease = parquet.test(path)
     const key = isRelease ? `published/${path}` : path
