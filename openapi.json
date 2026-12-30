@@ -183,6 +183,7 @@
     },
     "/v1/compare": {
       "parameters": [
+        { "$ref": "#/components/parameters/Symbol" },
         {
           "name": "bbox", "in": "query", "required": true, "style": "form", "explode": false,
           "description": "WGS84 west,south,east,north. Up to 10 degrees wide and high. West greater than east crosses the antimeridian. Unlike catalog searches, touching edges alone do not count.",
@@ -202,7 +203,7 @@
         "tags": ["Observations"],
         "operationId": "compareSignals",
         "summary": "Match fields from distinct datasets over a region",
-        "description": "Returns one bounded result without pagination. Each signal contains its pinned release and the original whole cells with positive area inside bbox. Each overlap identifies one cell from every signal that shares positive area in the region. A coarse cell may appear in many overlaps: do not treat these as independent samples, add their values, or infer local mineralization. No interpolation, aggregation or scoring. A null value is missing, not zero.",
+        "description": "One result without pagination. Matches require positive common area inside bbox, and identical chemical symbols across assays. Dates and analytical methods are not matched. If any join in request order exceeds 5,000 matches, narrow the area or choose a symbol (400); results are never truncated. A coarse cell can recur: do not treat matches as independent samples, sum them or infer local mineralization. No interpolation or scoring. A null is missing, not zero.",
         "responses": {
           "200": {
             "description": "Signals in request order. No shared coverage is a successful result with empty overlaps.",
@@ -224,6 +225,7 @@
     },
     "/v1/observations": {
       "parameters": [
+        { "$ref": "#/components/parameters/Symbol" },
         {
           "name": "dataset", "in": "query",
           "description": "Restrict to one dataset. Required when release is supplied or neither spatial filter is present.",
@@ -364,6 +366,11 @@
   },
   "components": {
     "parameters": {
+      "Symbol": {
+        "name": "symbol", "in": "query",
+        "description": "Exact case-sensitive chemical symbol from /v1/facets. On observations, include only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
+        "schema": { "type": "string", "pattern": "^[A-Z][a-z]?$" }, "example": "Cu"
+      },
       "BoundingBox": {
         "name": "bbox", "in": "query", "style": "form", "explode": false,
         "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near or indexed=false.",
@@ -427,10 +434,11 @@
         }
       },
       "Facets": {
-        "type": "object", "required": ["topics", "regions", "indexed", "total"],
+        "type": "object", "required": ["topics", "regions", "symbols", "indexed", "total"],
         "properties": {
           "topics": { "type": "array", "description": "Sorted distinct topics.", "uniqueItems": true, "items": { "type": "string" } },
           "regions": { "type": "array", "description": "Sorted distinct regions.", "uniqueItems": true, "items": { "type": "string" } },
+          "symbols": { "type": "array", "description": "Chemical symbols in current assay records.", "uniqueItems": true, "items": { "type": "string" } },
           "indexed": { "type": "integer", "minimum": 0, "description": "Current datasets with regional observations." },
           "total": { "type": "integer", "minimum": 0, "description": "All current datasets, including metadata-only entries." }
         }
@@ -507,8 +515,9 @@
                   "type": "object", "description": "Native records keyed by observation ID, including records that have no overlap with the other signals.",
                   "propertyNames": { "$ref": "#/components/schemas/Id" },
                   "additionalProperties": {
-                    "type": "object", "required": ["bbox", "value"],
+                    "type": "object", "required": ["bbox", "value", "context"],
                     "properties": {
+                      "context": { "type": "object", "description": "Original qualifiers when applicable, such as element symbol, study, method, sampling support, sheet or survey years. Use the dataset field definitions." },
                       "bbox": { "$ref": "#/components/schemas/Box" },
                       "value": { "description": "Original field value, including null when not reported." }
                     }

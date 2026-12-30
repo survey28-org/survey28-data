@@ -129,6 +129,50 @@ test('Public contract, browser access and structured client errors', async () =>
   ]) await failure(url(`${observations}?${query}`));
 });
 
+test('Chemical symbols constrain assay records, not accompanying maps', async () => {
+  const facets = await request(url('/v1/facets'), 200, 'GET', { 'Cache-Control': 'no-store' });
+  const { symbols } = await facets.json();
+  assert.ok(symbols.includes('Cu') && symbols.includes('Zn'));
+  const dataset = 'us-soil-geochemistry';
+  const release = '37106c572f7cbd44';
+  const bbox = '-124,38,-122,40';
+  const { data, next } = await page(url(observations, { dataset, release, symbol: 'Cu', limit: 1 }));
+  assert.equal(data[0].properties.symbol, 'Cu');
+  assert.equal((await page(next)).data[0].properties.symbol, 'Cu');
+  next.searchParams.set('symbol', 'Zn');
+  await failure(next);
+  await failure(url(observations, { dataset, symbol: 'copper' }));
+  const signals = `${dataset}@${release}:surface_median_low,emag2@24ff4c5a93f32c65:median`;
+  const result = await json(url('/v1/compare', { signals, bbox, symbol: 'Cu' }));
+  const [soil, magnetic] = result.signals;
+  assert.deepEqual(Object.keys(soil.cells), ['cu-056-128']);
+  assert.equal(soil.cells['cu-056-128'].context.symbol, 'Cu');
+  assert.equal(soil.cells['cu-056-128'].context.method, 'ICP-AES');
+  assert.equal(Object.keys(magnetic.cells).length, 4);
+  assert.equal(result.overlaps.length, 4);
+  assert.deepEqual(await json(apiLink(result.pinned)), result);
+  await failure(url('/v1/compare', { signals: 'emag2:median,nt-drilling:holes', bbox, symbol: 'Cu' }));
+
+  const archive = 'doi-10-5066-p9z3xl6d@cd7881399043ee3e:median_low';
+  const ore = 'doi-10-5066-p14wgq8v@a6275676077f0470:median_low';
+  const regional = { bbox: '-120,35,-115,40', signals: `${archive},${ore}` };
+  const paired = await json(url('/v1/compare', regional));
+  const matches = paired.overlaps.map(([a, b]) => {
+    const left = paired.signals[0].cells[a].context;
+    const right = paired.signals[1].cells[b].context;
+    assert.equal(left.symbol, right.symbol);
+    return left.symbol;
+  });
+  assert.deepEqual(matches.sort(), Object.values(paired.signals[0].cells).map(c => c.context.symbol).sort());
+  assert.ok(matches.includes('Cu') && matches.includes('Zn'));
+  const raster = 'doi-10-5066-f7cr5rk7@02315e4049ad78db:advanced_argillic';
+  const dense = { ...regional, signals: `${archive},${raster}` };
+  await failure(url('/v1/compare', dense));
+  const filtered = await json(url('/v1/compare', { ...dense, symbol: 'Cu' }));
+  assert.equal(filtered.overlaps.length, 400);
+  assert.ok(Object.values(filtered.signals[1].cells).every(c => c.context.sheet === 'southwest'));
+});
+
 test('Compare pinned surveys at native resolutions without counting shared borders', async () => {
   const path = '/v1/compare';
   const bbox = '118.5,-26.5,119,-26';
@@ -151,8 +195,12 @@ test('Compare pinned surveys at native resolutions without counting shared borde
     assert.equal(`${d.id}@${d.release}:${field}`, picks[i]);
     const { data } = await page(url(observations, { dataset: d.id, release: d.release, bbox }));
     const expected = data.filter(({ bbox: [w, s, e, n] }) => w < 119 && e > 118.5 && s < -26 && n > -26.5);
-    assert.deepEqual(cells, Object.fromEntries(expected.map(row =>
-      [row.id, { bbox: row.bbox, value: row.properties[field] }])));
+    assert.deepEqual(Object.keys(cells).sort(), expected.map(row => row.id).sort());
+    for (const row of expected) {
+      assert.deepEqual(cells[row.id].bbox, row.bbox);
+      assert.equal(cells[row.id].value, row.properties[field]);
+      for (const [key, value] of Object.entries(cells[row.id].context)) assert.equal(row.properties[key], value);
+    }
     assert.deepEqual(new Set(result.overlaps.map(row => row[i])), new Set(Object.keys(cells)));
   }
   for (const row of result.overlaps) {
@@ -174,6 +222,7 @@ test('Compare pinned surveys at native resolutions without counting shared borde
     new Set(['2015', '2020', '2025'].flatMap(year =>
       ['2015-2020', '2015-2025', '2020-2025'].map(span => `${year}-115-255/${span}-115-255`))));
   assert.equal(time.signals[0].cells['2025-115-255'].value, 2.246);
+  assert.deepEqual(time.signals[0].cells['2025-115-255'].context, { year: 2025 });
   const wrapped = await json(url(path, { bbox: '179,-40,-179,-37', signals: 'emag2:median,nt-drilling:holes' }));
   assert.deepEqual(wrapped.overlaps, []);
   const longitudes = Object.values(wrapped.signals[0].cells).map(c => c.bbox[0]);

@@ -67,6 +67,11 @@ function boundingBox(value) {
   return box;
 }
 
+function chemicalSymbol(value) {
+  if (value !== undefined && !/^[A-Z][a-z]?$/.test(value)) invalid('Use an element symbol such as Cu or Zn.');
+  return value;
+}
+
 function comparison(query) {
   const bbox = boundingBox(query.bbox);
   if (!bbox) invalid('Supply a bbox to compare signals.');
@@ -85,17 +90,17 @@ function comparison(query) {
     ids.add(dataset);
     return { dataset, release: validateRelease(release), field };
   });
-  return { kind: 'compare', filters: { bbox, signals } };
+  return { kind: 'compare', filters: { bbox, signals, symbol: chemicalSymbol(query.symbol) } };
 }
 
-function observations({ dataset, release, bbox, near, radius_km }) {
+function observations({ dataset, release, bbox, near, radius_km, symbol }) {
   if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
   if (release !== undefined && !dataset) invalid('release requires dataset.');
   if (bbox !== undefined && near !== undefined) invalid('Use either bbox or near, not both.');
   if (radius_km !== undefined && near === undefined) invalid('radius_km requires near.');
   if (!dataset && bbox === undefined && near === undefined) invalid('Supply dataset, bbox or near.');
 
-  const filters = { dataset, release: validateRelease(release), bbox: boundingBox(bbox) };
+  const filters = { dataset, release: validateRelease(release), bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol) };
   if (near !== undefined) {
     filters.near = coordinates(near, 'near', 2);
     const radius = radius_km ?? '50';
@@ -137,13 +142,13 @@ export function parseQuery(url) {
     if (url.search) invalid('This endpoint takes no parameters.');
     return { kind: 'facets', filters: {} };
   }
-  if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals']));
+  if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals', 'symbol']));
   if (url.pathname === '/v1/datasets') {
     const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {
-    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'limit', 'cursor']);
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'limit', 'cursor']);
     return list('observations', observations(params), params);
   }
   const match = /^\/v1\/datasets\/([^/]+)(\/releases)?$/.exec(url.pathname);
@@ -168,7 +173,7 @@ function overlaps([west, south, east, north], signals) {
       const [, s, , n] = cell.bbox;
       for (let y = Math.floor(Math.max(s, south)); y < Math.min(n, north); y++) {
         if (!bands.has(y)) bands.set(y, []);
-        bands.get(y).push([id, cell.bbox]);
+        bands.get(y).push([id, cell.bbox, cell.context.symbol]);
       }
     }
     const next = [];
@@ -176,12 +181,16 @@ function overlaps([west, south, east, north], signals) {
       for (let y = Math.floor(part.s); y < part.n; y++) {
         const band = bands.get(y);
         if (!band) continue;
-        for (const [id, box] of band) {
+        for (const [id, box, symbol] of band) {
           if (part.w >= box[2] || part.e <= box[0]) continue;
+          // Records for different elements can occupy the same footprint.
+          if (part.symbol && symbol && part.symbol !== symbol) continue;
           const s = Math.max(part.s, box[1]);
           const n = Math.min(part.n, box[3]);
           if (s >= n || Math.floor(s) !== y) continue;
-          next.push({ w: Math.max(part.w, box[0]), e: Math.min(part.e, box[2]), s, n, ids: [...part.ids, id] });
+          if (next.length === 5000) invalid('Over 5,000 spatial matches. Narrow the box or filter assays by symbol.');
+          next.push({ w: Math.max(part.w, box[0]), e: Math.min(part.e, box[2]), s, n,
+            symbol: symbol ?? part.symbol, ids: [...part.ids, id] });
         }
       }
     }
@@ -197,6 +206,7 @@ function comparisonResult(url, filters, data) {
     if (!Object.hasOwn(dataset.fields, field)) invalid(`No field ${field} in ${dataset.id}.`);
     return { dataset, field, cells };
   });
+  if (filters.symbol && !signals.some(s => s.dataset.fields.symbol)) invalid('symbol requires an assay dataset.');
   url.searchParams.set('signals', signals.map(({ dataset: d, field }) => `${d.id}@${d.release}:${field}`).join(','));
   return { bbox, pinned: url.href, signals, overlaps: overlaps(bbox, signals) };
 }

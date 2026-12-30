@@ -24,6 +24,8 @@ curl -fsS 'https://api.survey28.org/v1/compare?bbox=118.5,-26.5,119,-26&signals=
 
 Save `pinned` to repeat the same comparison. Each row in `overlaps` is a list of original cell IDs in signal order; `signals[i].cells[row[i]]` gives its value and whole bounds. The cells must share positive area inside the box. Coarse cells can recur across rows without becoming new samples. A null is not zero, and overlap does not establish independence, correlation or mineral potential.
 
+Filter [assays by element](https://api.survey28.org/v1/observations?dataset=global-whole-rock-assays&symbol=Cu&limit=5) with `symbol=Cu` or another symbol from `/v1/facets`. On `/v1/compare` the filter keeps companion maps and only pairs assays for the same element. Read each cell’s `context` for methods, periods, studies or sheet names. Dates and sample materials are not matched. If an intermediate join exceeds 5,000 matches, choose a smaller area or one element.
+
 ## Sources
 
 | Adapter | What it provides |
@@ -40,6 +42,11 @@ Save `pinned` to repeat the same comparison. Each row in `overlaps` is a list of
 | `geochemistry` | USGS soil chemistry at matched depths, with bounds for censored results. |
 | `water` | USGS groundwater depths and changes at matched wells and months. |
 | `magnetics` | NOAA EMAG2v3 magnetic anomaly levels, variability and coverage at 4 km altitude. |
+| `laurentia` | Canadian national bedrock, surface geology and lithology, plus British Columbia and Yukon faults. Map scale and interpretation vary; overlapping compilations are not independent surveys. |
+| `africa` | USGS African surface geology and provinces, Reclus tectonic interpretations of East Africa and the Afar Depression geological map. Distinguish gross mapped areas from exposure. |
+| `assays` | Global whole-rock distributions by study, rock origin and element, and two USGS ore collections. Positive-only literature data and censored laboratory bounds have different meanings. |
+| `corelogs` | Historical drillhole inventories in Québec, Yukon, New Brunswick, Nova Scotia and Western Australia. Report years are not necessarily drilling dates. |
+| `spectra` | Western US ASTER and Landsat 8 mineral classifications and four Australian ASTER indices. Counts and relative surface responses are not ore grades. |
 
 These grids describe areas, not individual sites or legal access. A blank area can mean missing data or suppression. Do not infer site coordinates or add overlapping inventories. A change in a source is not necessarily a change on the ground.
 

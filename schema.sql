@@ -61,6 +61,7 @@ CREATE INDEX release_search ON releases USING gin (lower(title || ' ' || descrip
 CREATE INDEX release_region ON releases (lower(region), dataset);
 CREATE INDEX release_topic ON releases (lower(topic), dataset);
 CREATE INDEX release_spatial ON releases (dataset) WHERE count > 0;
+CREATE INDEX observation_symbol ON observations ((properties->>'symbol'), dataset, id) WHERE properties ? 'symbol';
 CREATE INDEX observation_bounds ON observations USING gist (geom);
 CREATE INDEX observation_near ON observations USING gist ((geom::geography));
 COMMIT;

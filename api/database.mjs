@@ -14,6 +14,9 @@ function facets(sql) {
   return sql`select
       coalesce(json_agg(distinct r.topic order by r.topic), '[]'::json) as topics,
       coalesce(json_agg(distinct r.region order by r.region), '[]'::json) as regions,
+      (select coalesce(json_agg(distinct o.properties->>'symbol' order by o.properties->>'symbol'), '[]'::json)
+        from observations o join datasets c on (o.dataset, o.release) = (c.id, c.release)
+        where o.properties ? 'symbol') as symbols,
       (count(*) filter (where r.count > 0))::int as indexed,
       count(*)::int as total
     from datasets d join releases r on (r.dataset, r.release) = (d.id, d.release)`;
@@ -89,7 +92,7 @@ function nearby(sql, [lon, lat], radius) {
                    ${point}, ${metres})`;
 }
 
-function observations(sql, { filters: { dataset, release, bbox, near, radius }, after, limit }) {
+function observations(sql, { filters: { dataset, release, bbox, near, radius, symbol }, after, limit }) {
   return sql`select o.dataset, o.release, o.id,
       json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties
     from observations o
@@ -99,23 +102,37 @@ function observations(sql, { filters: { dataset, release, bbox, near, radius }, 
       ${release ? sql`and o.release = ${release}` : sql``}
       ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
       ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
+      ${symbol ? sql`and o.properties ? 'symbol' and o.properties->>'symbol' = ${symbol}` : sql``}
       ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
         : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}
     order by o.dataset, o.id limit ${limit + 1}`;
 }
 
-function compare(sql, { filters: { signals, bbox } }) {
+function compare(sql, { filters: { signals, bbox, symbol } }) {
   const [w, s, e, n] = bbox;
   // One statement resolves the release pointers and their native cells in the
-  // same snapshot. Keep only the requested value from each observation.
+  // same snapshot. Preserve the dimensions that distinguish records sharing
+  // a footprint without copying every measured field into the response.
   return sql`select ${metadata(sql)}, pick->>'field' as field,
     coalesce((select json_object_agg(o.id, json_build_object(
       'bbox', json_build_array(o.west, o.south, o.east, o.north),
-      'value', o.properties->(pick->>'field')))
+      'value', o.properties->(pick->>'field'),
+      'context', case
+        when o.properties ? 'symbol' then jsonb_strip_nulls(jsonb_build_object(
+          'symbol', o.properties->'symbol', 'method', o.properties->'method',
+          'study', o.properties->'study', 'origin', o.properties->'origin',
+          'medium', o.properties->'medium', 'country', o.properties->'country',
+          'positions', o.properties->'positions', 'sites', o.properties->'sites'))
+        when o.properties ? 'sheet' then jsonb_build_object('sheet', o.properties->'sheet')
+        when o.properties ? 'year' then jsonb_build_object('year', o.properties->'year')
+        when o.properties ? 'start_year' then jsonb_build_object(
+          'start_year', o.properties->'start_year', 'end_year', o.properties->'end_year')
+        else '{}'::jsonb end) order by o.id)
       from observations o
       where (o.dataset, o.release) = (r.dataset, r.release)
         and ${intersects(sql, bbox)}
         and o.north > ${s} and o.south < ${n}
+        ${symbol ? sql`and (not (r.fields ? 'symbol') or o.properties->>'symbol' = ${symbol})` : sql``}
         and ${w < e ? sql`o.east > ${w} and o.west < ${e}` : sql`(o.east > ${w} or o.west < ${e})`}),
       '{}'::json) as cells
     from jsonb_array_elements(${sql.json(signals)}) with ordinality as selection(pick, pos)
