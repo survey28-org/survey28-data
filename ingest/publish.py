@@ -25,6 +25,7 @@ class Archive:
             raise ValueError('An HTTPS upload origin is required')
         self.session = requests.Session()
         self.session.headers['Authorization'] = 'Bearer ' + os.environ['S28_TOKEN']
+        self.session.headers['X-Upload-Run'] = os.environ['S28_RUN']
         self.session.mount('https://', HTTPAdapter(max_retries=Retry(
             total=3, backoff_factor=1, allowed_methods={'PUT'}, status_forcelist=(429, 502, 503, 504))))
 
@@ -32,7 +33,7 @@ class Archive:
         res = self.session.put(f'{self.base}/{key}', headers={'X-Content-SHA256': sha}, data=data,
                                timeout=(10, 120), allow_redirects=False)
         if res.status_code not in (201, 204):
-            raise RuntimeError(f'Archive refused {key}: HTTP {res.status_code}')
+            raise RuntimeError(f'Archive refused {key}: HTTP {res.status_code}, edge {res.headers.get("cf-ray")}')
 
     def store_release(self, work, d):
         path = work / (d['id'] + '.parquet')

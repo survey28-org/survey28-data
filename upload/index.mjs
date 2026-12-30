@@ -6,6 +6,10 @@ const utf8 = new TextEncoder()
 
 export default {
   async fetch(request, env) {
+    // Parallel connections can land on different versions during propagation.
+    // Only an out-of-date deployment is retryable; invalid credentials are not.
+    const run = request.headers.get('x-upload-run')
+    if (run && run !== env.RUN) return new Response(null, { status: 503, headers: { 'Retry-After': '5' } })
     const auth = request.headers.get('authorization') || ''
     const expected = `Bearer ${env.TOKEN}`
     if (!env.TOKEN || !(Number(env.EXPIRES) > Date.now()) || auth.length !== expected.length ||

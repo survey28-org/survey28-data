@@ -69,5 +69,5 @@ npm test
 `npm test` exercises the public service, including pagination, geospatial boundaries and HTTP ranges. It reads only a Parquet header and footer. For full checksum, GeoPandas filtering and API-to-file comparisons, run **remotely**, not on a storage-constrained computer:
 
 ```sh
-uvx --from google-colab-cli==0.8.1 colab run --timeout 300 test/verify.py
+uvx --from google-colab-cli==0.8.1 colab run --timeout 900 test/verify.py
 ```

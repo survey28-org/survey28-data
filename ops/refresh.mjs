@@ -40,12 +40,15 @@ function authorize() {
     `GRANT SELECT, INSERT ON releases, observations, datasets TO ${name}; GRANT UPDATE(adapter, release, refreshed) ON datasets TO ${name};`)
   const token = randomBytes(32).toString('hex')
   const secrets = file('upload.json', { TOKEN: token, EXPIRES: String(Date.now() + 7200000) })
-  run('node_modules/.bin/wrangler', ['deploy', '-c', 'upload/wrangler.jsonc', '--secrets-file', secrets])
-  const job = file('job.json', { S28_DATABASE: url.href, S28_TOKEN: token, S28_UPLOAD: 'https://ingest.survey28.org' })
+  run('node_modules/.bin/wrangler', ['deploy', '-c', 'upload/wrangler.jsonc', '--var', `RUN:${session}`, '--secrets-file', secrets])
+  uploading = true
+  const job = file('job.json', { S28_DATABASE: url.href, S28_TOKEN: token,
+    S28_UPLOAD: 'https://ingest.survey28.org', S28_RUN: session })
   colab('upload', [job, '/content/job.json'])
 }
 
 let active = false
+let uploading = false
 try {
   const bundle = join(temp, 'code.zip')
   run('zip', ['-q', bundle, 'requirements.txt', 'ingest/release.py', 'ingest/publish.py', 'ingest/rr2.py',
@@ -76,5 +79,9 @@ for source in ${JSON.stringify([...new Set(positionals)])}:
   }
 } finally {
   rmSync(temp, { recursive: true, force: true })
-  if (active) colab('stop')
+  try {
+    if (uploading) run('node_modules/.bin/wrangler', ['secret', 'put', 'EXPIRES', '-c', 'upload/wrangler.jsonc'], '0')
+  } finally {
+    if (active) colab('stop')
+  }
 }
