@@ -11,18 +11,21 @@ function metadata(sql) {
 }
 
 function facets(sql) {
-  // Reduce the partial assay index to one row per release and element before
-  // resolving current versions. Joining first can probe every dataset and
-  // visit every observation, including all the unrelated maps.
-  return sql`with assays as (
-      select distinct dataset, release, properties->>'symbol' as symbol
-      from observations where properties ? 'symbol'
+  // One seek per element in observation_symbol. A DISTINCT over all assays
+  // can scan the whole table. Check the current release before taking a hit.
+  const next = after => sql`select o.properties->>'symbol' as symbol
+    from observations o join datasets c on (c.id, c.release) = (o.dataset, o.release)
+    where o.properties ? 'symbol' ${after ? sql`and o.properties->>'symbol' > a.symbol` : sql``}
+    order by o.properties->>'symbol' limit 1`;
+  return sql`with recursive assays as (
+      (${next(false)})
+      union all
+      select n.symbol from assays a cross join lateral (${next(true)}) n
     )
     select
       coalesce(json_agg(distinct r.topic order by r.topic), '[]'::json) as topics,
       coalesce(json_agg(distinct r.region order by r.region), '[]'::json) as regions,
-      (select coalesce(json_agg(distinct a.symbol order by a.symbol), '[]'::json)
-        from assays a join datasets c on (a.dataset, a.release) = (c.id, c.release)) as symbols,
+      (select coalesce(json_agg(symbol order by symbol), '[]'::json) from assays) as symbols,
       (count(*) filter (where r.count > 0))::int as indexed,
       count(*)::int as total
     from datasets d join releases r on (r.dataset, r.release) = (d.id, d.release)`;
