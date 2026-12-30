@@ -113,7 +113,10 @@ test('Public contract, browser access and structured client errors', async () =>
   await failure(url(datasets), 405, 'method_not_allowed', 'POST');
   await failure(url(`${datasets}/survey28-nonexistent-dataset`), 404, 'not_found');
   await failure(url(`${datasets}/survey28-nonexistent-dataset/releases`), 404, 'not_found');
-  for (const query of ['limit=0', 'limit=201', 'limit=1&limit=2', 'indexed=1', 'q=%20', 'cursor=!']) {
+  for (const query of [
+    'limit=0', 'limit=201', 'limit=1&limit=2', 'indexed=1', 'q=%20', 'cursor=!',
+    'bbox=0,0,1', 'bbox=0,0,0,1', 'bbox=180,0,-180,1', 'bbox=-1,-1,1,1&indexed=false',
+  ]) {
     await failure(url(`${datasets}?${query}`));
   }
   await failure(url('/v1/facets?limit=1'));
@@ -180,6 +183,28 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
       assert.deepEqual(filtered.data, expected.slice(0, 3));
       assert.equal(Boolean(filtered.next), expected.length > 3);
     }
+  });
+
+  await t.test('Catalog coverage matches actual cells, not the enclosing extent', async () => {
+    // The well compilation spans the US and Guam; Europe is inside its
+    // overall bounds but has no US well observations.
+    const europe = await page(url(datasets, { bbox: '5,46,6,47', limit: 200 }));
+    assert.ok(europe.data.some(d => d.id === 'emag2'));
+    assert.ok(!europe.data.some(d => d.id === 'us-groundwater-depth'));
+    assert.ok(europe.data.every(d => d.count > 0));
+    const bbox = '177,-40,-177,-37';
+    const inPacific = await page(url(datasets, { bbox, limit: 200 }));
+    assert.ok(inPacific.data.some(d => d.id === 'emag2'));
+
+    const window = '130,-22,135,-18';
+    const first = await page(url(datasets, { bbox: window, limit: 1 }));
+    assert.ok(first.next);
+    assert.equal(first.next.searchParams.get('bbox'), window);
+    await failure(url(first.next, { bbox }));
+    const second = await page(first.next);
+    assert.ok(second.data[0].id > first.data[0].id);
+    const drills = await page(url(datasets, { bbox: window, topic: sample.topic, indexed: true }));
+    assert.ok(drills.data.some(d => d.id === sample.id));
   });
 
   await t.test('Current, pinned and historical metadata agree on attribution and digest', async () => {
@@ -274,7 +299,7 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
     await preflight(sample.download, 'Range');
     let digests = 0;
     let etag;
-    for (const d of indexed) {
+    async function checkFile(d) {
       const { headers } = await request(d.download, 200, 'HEAD');
       assert.equal(headers.get('content-length'), String(d.bytes), d.id);
       assert.match(headers.get('content-type'), /^application\/vnd\.apache\.parquet\b/i);
@@ -290,6 +315,11 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
         digests++;
       }
     }
+    // Keep open connections bounded even for a catalog of thousands of files.
+    const queue = indexed.values();
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      for (const d of queue) await checkFile(d);
+    }));
     await request(sample.download, 304, 'HEAD', { 'If-None-Match': etag });
     await request(sample.download, 412, 'HEAD', { 'If-Match': '"wrong-version"' });
     const size = sample.bytes;

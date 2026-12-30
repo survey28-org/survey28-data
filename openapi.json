@@ -88,14 +88,15 @@
           "description": "Use true for regional observations with a download, false for publisher pointers only. Omit for both. Only lowercase true and false are accepted.",
           "schema": { "type": "boolean" }, "example": true
         },
+        { "$ref": "#/components/parameters/BoundingBox" },
         { "$ref": "#/components/parameters/Limit" },
         { "$ref": "#/components/parameters/Cursor" }
       ],
       "get": {
         "tags": ["Catalog"],
         "operationId": "listDatasets",
-        "summary": "Find current datasets by text, topic, region or availability",
-        "description": "One current release per dataset, sorted by ascending ID. For example, `GET /v1/datasets?indexed=true&q=drill&limit=2`.",
+        "summary": "Find datasets by text, topic, region, availability or observation coverage",
+        "description": "One current release per dataset, sorted by ascending ID. A bbox requires at least one intersecting regional observation, not just overlap with the dataset's outer extent. Cannot combine bbox with indexed=false. [Try Northern Territory coverage](https://api.survey28.org/v1/datasets?bbox=130,-22,135,-18&limit=5).",
         "responses": {
           "200": { "$ref": "#/components/responses/DatasetPage" },
           "400": { "$ref": "#/components/responses/Invalid" },
@@ -188,15 +189,7 @@
           "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"
         },
         { "$ref": "#/components/parameters/Release" },
-        {
-          "name": "bbox", "in": "query", "style": "form", "explode": false,
-          "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near. [Try a Pacific EMAG2 query](https://api.survey28.org/v1/observations?dataset=emag2&bbox=177,-40,-177,0&limit=3).",
-          "schema": { "$ref": "#/components/schemas/Box" },
-          "examples": {
-            "australia": { "summary": "Broad Australian extent", "value": [110, -45, 155, -10] },
-            "dateline": { "summary": "Wrap around the Pacific antimeridian", "value": [177, -40, -177, 0] }
-          }
-        },
+        { "$ref": "#/components/parameters/BoundingBox" },
         {
           "name": "near", "in": "query", "style": "form", "explode": false,
           "description": "WGS84 longitude,latitude. Select bins within radius_km of the point, measured to the bin itself, not its center. Do not combine with bbox.",
@@ -330,6 +323,15 @@
   },
   "components": {
     "parameters": {
+      "BoundingBox": {
+        "name": "bbox", "in": "query", "style": "form", "explode": false,
+        "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near or indexed=false.",
+        "schema": { "$ref": "#/components/schemas/Box" },
+        "examples": {
+          "australia": { "summary": "Broad Australian extent", "value": [110, -45, 155, -10] },
+          "dateline": { "summary": "Wrap around the Pacific antimeridian", "value": [177, -40, -177, 0] }
+        }
+      },
       "Id": {
         "name": "id", "in": "path", "required": true, "description": "Dataset ID from the catalog.",
         "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"

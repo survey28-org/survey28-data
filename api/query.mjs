@@ -32,13 +32,15 @@ function text(name, value) {
   return value;
 }
 
-function catalog({ q, topic, region, indexed }) {
+function catalog({ q, topic, region, indexed, bbox }) {
   if (indexed !== undefined && indexed !== 'true' && indexed !== 'false') {
     invalid('indexed must be true or false.');
   }
+  if (indexed === 'false' && bbox !== undefined) invalid('Metadata-only records cannot be filtered by bbox.');
   return {
     q: text('q', q), topic: text('topic', topic), region: text('region', region),
     indexed: indexed === undefined ? undefined : indexed === 'true',
+    bbox: boundingBox(bbox),
   };
 }
 
@@ -55,6 +57,16 @@ function coordinates(value, name, size) {
   });
 }
 
+function boundingBox(value) {
+  if (value === undefined) return;
+  const box = coordinates(value, 'bbox', 4);
+  const [west, south, east, north] = box;
+  if (south >= north || west === east || (west === 180 && east === -180)) {
+    invalid('bbox must have positive width and south must be less than north.');
+  }
+  return box;
+}
+
 function observations({ dataset, release, bbox, near, radius_km }) {
   if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
   if (release !== undefined && !dataset) invalid('release requires dataset.');
@@ -62,14 +74,7 @@ function observations({ dataset, release, bbox, near, radius_km }) {
   if (radius_km !== undefined && near === undefined) invalid('radius_km requires near.');
   if (!dataset && bbox === undefined && near === undefined) invalid('Supply dataset, bbox or near.');
 
-  const filters = { dataset, release: validateRelease(release) };
-  if (bbox !== undefined) {
-    filters.bbox = coordinates(bbox, 'bbox', 4);
-    const [west, south, east, north] = filters.bbox;
-    if (south >= north || west === east || (west === 180 && east === -180)) {
-      invalid('bbox must have positive width and south must be less than north.');
-    }
-  }
+  const filters = { dataset, release: validateRelease(release), bbox: boundingBox(bbox) };
   if (near !== undefined) {
     filters.near = coordinates(near, 'near', 2);
     const radius = radius_km ?? '50';
@@ -112,7 +117,7 @@ export function parseQuery(url) {
     return { kind: 'facets', filters: {} };
   }
   if (url.pathname === '/v1/datasets') {
-    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'limit', 'cursor']);
+    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {

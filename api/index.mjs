@@ -18,7 +18,7 @@ const discovery = {
     observations: `${base}/observations?dataset=nt-drilling&limit=5`,
   },
   usage: [
-    'No API key required. Search datasets with q, topic, region or indexed. Follow next for more results.',
+    'No API key required. Search datasets with q, topic, region, indexed or bbox. Follow next for more results.',
     'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
     'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
     'Check each dataset’s source, license, field definitions and methodology before using the data.',

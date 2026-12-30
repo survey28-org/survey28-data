@@ -27,7 +27,7 @@ function search(sql, q) {
   return sql`and ${text} like lower(${pattern}) escape '!'`;
 }
 
-function datasets(sql, { filters: { q, topic, region, indexed }, after, limit }) {
+function datasets(sql, { filters: { q, topic, region, indexed, bbox }, after, limit }) {
   return sql`select ${metadata(sql)} from datasets d
     join releases r on (r.dataset, r.release) = (d.id, d.release)
     where true
@@ -35,7 +35,11 @@ function datasets(sql, { filters: { q, topic, region, indexed }, after, limit })
       ${q ? search(sql, q) : sql``}
       ${topic ? sql`and lower(r.topic) = lower(${topic})` : sql``}
       ${region ? sql`and lower(r.region) = lower(${region})` : sql``}
-      ${indexed === undefined ? sql`` : indexed ? sql`and r.count > 0` : sql`and r.count = 0`}
+      ${indexed || bbox ? sql`and r.count > 0` : indexed === false ? sql`and r.count = 0` : sql``}
+      ${bbox ? sql`and exists (
+        select from observations o where (o.dataset, o.release) = (r.dataset, r.release)
+          and ${intersects(sql, bbox)}
+      )` : sql``}
     order by d.id limit ${limit + 1}`;
 }
 
