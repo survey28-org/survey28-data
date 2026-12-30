@@ -10,15 +10,15 @@ async function json(message, limit) {
   if (!message.headers.get('content-type')?.toLowerCase().includes('application/json') || !message.body) {
     throw new Error('Expected JSON');
   }
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   let size = 0;
-  const stream = message.body.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > limit) throw new Error('Oversize response');
-      controller.enqueue(chunk);
-    },
-  }));
-  return new Response(stream).json();
+  let text = '';
+  for await (const chunk of message.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw new Error('Oversize response');
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return JSON.parse(text + decoder.decode());
 }
 
 async function get(url) {
@@ -26,7 +26,7 @@ async function get(url) {
   if (target.protocol !== 'https:' || !registries.has(target.host)) throw new Error('Unknown registry');
   const response = await fetch(target, {
     headers: { Accept: 'application/json', 'User-Agent': 'Survey28/1.0 (+https://survey28.org)' },
-    redirect: 'error', signal: AbortSignal.timeout(12000),
+    redirect: 'manual', signal: AbortSignal.timeout(12000),
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -40,6 +40,7 @@ async function tick(sql, webhook) {
   const batch = await sql.begin(claim);
   // Sequential inside each origin, so even a large backlog can't flood a publisher.
   const groups = Map.groupBy(batch, job => new URL(job.source).host);
+  let completed = 0;
   await Promise.all([...groups.values()].map(async jobs => {
     for (const job of jobs) {
       const inspect = job.id.startsWith('ckan-') ? ckan : doi;
@@ -47,12 +48,14 @@ async function tick(sql, webhook) {
       try {
         finding = await inspect(job, get);
       } catch (error) {
-        console.warn('Registry unavailable or invalid', job.id, error.name);
+        const code = /^Registry HTTP \d{3}$/.test(error.message) ? error.message : error.name;
+        console.warn('Registry unavailable or invalid', job.id, code);
       }
-      await finish(sql, job, finding);
+      if (await finish(sql, job, finding) && finding) completed++;
     }
   }));
-  if (batch.length) await sql`update research.control set last_scan=now()`;
+  if (completed) await sql`update research.control set last_scan=now()`;
+  if (batch.length && !completed) throw new Error('All registry lookups failed; jobs rescheduled');
   if (!webhook) return;
   const jobs = await sql.begin(assign);
   if (!jobs.length) return;
@@ -61,7 +64,7 @@ async function tick(sql, webhook) {
   try {
     const response = await fetch(webhook, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobs, report: receiptURL }), redirect: 'error', signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ jobs, report: receiptURL }), redirect: 'manual', signal: AbortSignal.timeout(10000),
     });
     await response.body?.cancel();
     if (!response.ok) throw new Error('Delivery failed');
