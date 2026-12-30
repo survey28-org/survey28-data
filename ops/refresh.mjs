@@ -37,7 +37,7 @@ function authorize() {
   } }).trim()
   if (!/^pscale_api_[a-z0-9]+$/.test(name)) throw new Error('Unexpected publisher role name')
   pscale('sql', 'survey28', 'main', '--role', 'admin', '--query',
-    `GRANT SELECT, INSERT ON releases, observations, datasets TO ${name}; GRANT UPDATE(release, refreshed) ON datasets TO ${name};`)
+    `GRANT SELECT, INSERT ON releases, observations, datasets TO ${name}; GRANT UPDATE(adapter, release, refreshed) ON datasets TO ${name};`)
   const token = randomBytes(32).toString('hex')
   const secrets = file('upload.json', { TOKEN: token, EXPIRES: String(Date.now() + 7200000) })
   run('node_modules/.bin/wrangler', ['deploy', '-c', 'upload/wrangler.jsonc', '--secrets-file', secrets])
@@ -48,8 +48,8 @@ function authorize() {
 let active = false
 try {
   const bundle = join(temp, 'code.zip')
-  run('zip', ['-q', bundle, 'requirements.txt', 'ingest/release.py', 'ingest/publish.py',
-    ...new Set(positionals.map(name => `ingest/sources/${name}.py`))])
+  run('zip', ['-q', bundle, 'requirements.txt', 'ingest/release.py', 'ingest/publish.py', 'ingest/rr2.py',
+    ...available.map(name => `ingest/sources/${name}.py`)])
   colab('new')
   active = true
   colab('upload', [bundle, '/content/code.zip'])

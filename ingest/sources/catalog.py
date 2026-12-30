@@ -244,6 +244,10 @@ def _rights(rights: list[dict]) -> tuple[str, str]:
     return "Check the publisher's dataset terms", ""
 
 
+def _doi_id(doi: str) -> str:
+    return "doi-" + doi.lower().replace(".", "-").replace("/", "-")
+
+
 def _deposit(repository: _Repository, item: dict) -> dict | None:
     """Cite a findable DOI resolving to the depositing agency, not its mutable URL."""
     data = item["attributes"]
@@ -268,7 +272,7 @@ def _deposit(repository: _Repository, item: dict) -> dict | None:
     if year and re.fullmatch(r"[12]\d{3}", str(year)):
         provenance += f" Publisher-reported publication year: {year}."
     return _dataset(
-        identifier="doi-" + doi.replace(".", "-").replace("/", "-"),
+        identifier=_doi_id(doi),
         region=repository.region, source=f"https://doi.org/{doi}", title=title, abstract=abstract,
         publisher=publisher["name"] if isinstance(publisher, dict) else publisher,
         keywords=" ".join(s.get("subject") or "" for s in data["subjects"]),

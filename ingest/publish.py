@@ -1,9 +1,11 @@
 """Publish a reviewed regional release. A failed import never advances the catalog."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
+from threading import Event
 
 import certifi
 import psycopg
@@ -32,6 +34,13 @@ class Archive:
         if res.status_code not in (201, 204):
             raise RuntimeError(f'Archive refused {key}: HTTP {res.status_code}')
 
+    def store_release(self, work, d):
+        path = work / (d['id'] + '.parquet')
+        if digest(path) != d['sha256'] or path.stat().st_size != d['bytes']:
+            raise ValueError('Release changed since validation: ' + d['id'])
+        with path.open('rb') as f:
+            self.put(d['file'], d['sha256'], f)
+
     def store(self, work, manifest):
         # A private manifest links the publisher's original files to their
         # ordered content-addressed blocks, even beyond a single PUT's limit.
@@ -47,13 +56,27 @@ class Archive:
                     self.put('blocks/' + sha, sha, block)
                     blocks.append(sha)
             originals[str(path.relative_to(raw))] = blocks
-        for d in manifest['datasets']:
-            if d['file']:
-                path = work / (d['id'] + '.parquet')
-                if digest(path) != d['sha256'] or path.stat().st_size != d['bytes']:
-                    raise ValueError('Release changed since validation: ' + d['id'])
-                with path.open('rb') as f:
-                    self.put(d['file'], d['sha256'], f)
+        # Each uploader owns its connection pool. Don't submit a future for
+        # every file or buffer a full archive while the network is busy.
+        files = [d for d in manifest['datasets'] if d['file']]
+        if files:
+            failed = Event()
+
+            def upload(group):
+                try:
+                    client = Archive()
+                    with client.session:
+                        for item in group:
+                            if failed.is_set():
+                                return
+                            client.store_release(work, item)
+                except Exception:
+                    failed.set()
+                    raise
+
+            workers = min(len(files), 6)
+            with ThreadPoolExecutor(workers) as pool:
+                list(pool.map(upload, (files[i::workers] for i in range(workers))))
         data = canonical(dict(manifest, originals=originals))
         sha = hashlib.sha256(data).hexdigest()
         self.put('manifests/' + sha, sha, data)
@@ -74,24 +97,45 @@ def load(db, work, manifest):
                               d['region'], d['topic'], d['source'], d['license'], d['license_url'],
                               d['retrieved'], d['published'], d['methodology'], Jsonb(d['fields']),
                               d['count'], d['bbox'], d['file'], d['bytes'], d['sha256']))
+    # Serialize the ownership check and pointer switch across publishers.
+    db.execute("SELECT pg_advisory_xact_lock(hashtext('survey28.publish'))")
+    # A measured edition takes over its exact registry ID and keeps the old
+    # metadata release addressable. Later harvests must not downgrade it or
+    # append unrelated registry versions to its history.
+    if adapter == 'catalog':
+        db.execute("""DELETE FROM incoming i USING datasets d
+                      WHERE d.id=i.dataset AND d.adapter <> 'catalog'""")
+    else:
+        conflict = db.execute("""SELECT i.dataset, d.adapter FROM incoming i
+            JOIN datasets d ON d.id=i.dataset
+            LEFT JOIN releases r ON (r.dataset,r.release)=(d.id,d.release)
+            WHERE d.adapter<>%s AND NOT (d.adapter='catalog' AND i.count>0 AND i.retrieved>d.refreshed
+                AND CASE WHEN d.release IS NULL THEN
+                    (SELECT bool_and(h.source=i.source) IS TRUE FROM releases h
+                     WHERE h.dataset=d.id AND h.count=0)
+                ELSE r.source=i.source END) LIMIT 1""", (adapter,)).fetchone()
+        if conflict:
+            raise ValueError(f'{conflict[0]} is already managed by {conflict[1]}')
     inserted = {row[0] for row in db.execute('''INSERT INTO releases SELECT * FROM incoming ORDER BY dataset
                                               ON CONFLICT DO NOTHING RETURNING dataset''')}
-    for d in datasets:
-        if d['id'] not in inserted or not d['count']:
-            continue
-        parquet = pq.ParquetFile(work / (d['id'] + '.parquet'), page_checksum_verification=True)
-        if parquet.metadata.num_rows != d['count']:
-            raise ValueError(f"Count mismatch for {d['id']}")
-        with db.cursor().copy('''COPY observations (dataset,release,id,west,south,east,north,properties)
-                                   FROM STDIN''') as stream:
+    # One COPY stream across the whole series, not one round trip per file.
+    with db.cursor().copy('''COPY observations (dataset,release,id,west,south,east,north,properties)
+                              FROM STDIN''') as stream:
+        for d in datasets:
+            if d['id'] not in inserted or not d['count']:
+                continue
+            parquet = pq.ParquetFile(work / (d['id'] + '.parquet'), page_checksum_verification=True)
+            if parquet.metadata.num_rows != d['count']:
+                raise ValueError(f"Count mismatch for {d['id']}")
             for batch in parquet.iter_batches(batch_size=4096, columns=['id', *BOUNDS, *d['fields']]):
                 for row in batch.to_pylist():
                     stream.write_row((d['id'], d['release'], row['id'], *(row[k] for k in BOUNDS),
                                       Jsonb({k:row[k] for k in d['fields']})))
     changed = db.execute('''INSERT INTO datasets AS current (id, adapter, release, refreshed)
         SELECT dataset,%s,release,retrieved FROM incoming ORDER BY dataset
-        ON CONFLICT (id) DO UPDATE SET release=excluded.release, refreshed=excluded.refreshed
-        WHERE current.adapter=excluded.adapter AND current.refreshed < excluded.refreshed''', (adapter,)).rowcount
+        ON CONFLICT (id) DO UPDATE SET adapter=excluded.adapter,
+            release=excluded.release, refreshed=excluded.refreshed
+        WHERE current.refreshed < excluded.refreshed''', (adapter,)).rowcount
     # Each adapter emits one complete snapshot. A null pointer retires a
     # dataset from search without breaking citations to immutable releases.
     retired = db.execute('''UPDATE datasets d SET release=NULL, refreshed=%s

@@ -1,4 +1,5 @@
-"""Run on remote compute. Reads each current public GeoParquet in memory, one at a time."""
+"""Check every live GeoParquet on remote compute with bounded parallel readers."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -52,7 +53,17 @@ def verify(client, dataset):
         row = table.slice(pc.index(ids, record['id']).as_py(), 1).to_pylist()[0]
         assert record['properties'] == {name: row[name] for name in dataset['fields']}
         assert record['bbox'] == [row[name] for name in ('west', 'south', 'east', 'north')]
-    print(f'{key} {version}: {len(table):,} rows · verified SHA-256, metadata, geometry and API sample')
+
+
+def check_group(group):
+    with requests.Session() as client:
+        client.headers['Cache-Control'] = 'no-store'
+        for dataset in group:
+            try:
+                verify(client, dataset)
+            except Exception as error:
+                error.add_note(f"Dataset {dataset['id']} release {dataset['release']}")
+                raise
 
 
 if __name__ == '__main__':
@@ -61,14 +72,22 @@ if __name__ == '__main__':
     with requests.Session() as client:
         client.headers['Cache-Control'] = 'no-store'
         url = BASE + '/datasets?indexed=true&limit=200'
-        total = 0
-        while url:
-            response = client.get(url, timeout=30)
-            response.raise_for_status()
-            page = response.json()
-            for dataset in page['data']:
-                verify(client, dataset)
-                total += dataset['count']
-            url = page['next']
-        assert total > 0
-        print(f'{total:,} regional observations verified')
+        files = total = 0
+        last_id = ''
+        with ThreadPoolExecutor(max_workers=5) as workers:
+            while url:
+                response = client.get(url, timeout=30)
+                response.raise_for_status()
+                page = response.json()
+                datasets = page['data']
+                for dataset in datasets:
+                    assert dataset['id'] > last_id
+                    last_id = dataset['id']
+                    total += dataset['count']
+                list(workers.map(check_group, (datasets[i::5] for i in range(5))))
+                files += len(datasets)
+                print(f'{files:,} files · {total:,} observations · verified SHA-256, metadata, geometry and API samples', flush=True)
+                url = page['next']
+        facets = client.get(BASE + '/facets', timeout=30)
+        facets.raise_for_status()
+        assert files == facets.json()['indexed'] and total > 0

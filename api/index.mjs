@@ -40,16 +40,23 @@ async function api(request, url, env, ctx) {
   const cacheable = !privateRequest && request.method === 'GET' && !query.after &&
     !request.headers.has('Range') && !/\bno-cache\b/i.test(request.headers.get('Cache-Control'));
   const cache = cacheable && globalThis.caches?.default;
+  const ttl = release ? 3600 : 60;
+  const policy = `public, max-age=${ttl}`;
   if (cache) {
     const hit = await cache.match(request.url);
-    if (hit) return hit;
+    if (hit && Number(hit.headers.get('Age')) < ttl) {
+      // The zone's minimum browser TTL can replace max-age on a Cache API
+      // hit. Keep the age but enforce the same lifetime as an origin response.
+      const response = new Response(hit.body, hit);
+      response.headers.set('Cache-Control', policy);
+      return response;
+    }
   }
 
   const rows = await readRows(env, ctx, query);
   const body = page(url, query, rows);
-  const ttl = query.kind === 'facets' ? 300 : release ? 3600 : 60;
   const store = !privateRequest && rows.length > 0;
-  const response = json(request, body, store ? `public, max-age=${ttl}` : 'no-store');
+  const response = json(request, body, store ? policy : 'no-store');
   if (cache && store) ctx.waitUntil(cache.put(request.url, response.clone()));
   return response;
 }

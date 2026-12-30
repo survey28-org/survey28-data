@@ -56,7 +56,9 @@ async function preflight(target, requestedHeaders) {
 }
 
 async function page(target) {
-  const { data, next } = await json(target);
+  const response = await request(target, 200, 'GET', { 'Cache-Control': 'no-store' });
+  assert.match(response.headers.get('content-type'), /^application\/json\b/i);
+  const { data, next } = await response.json();
   const limit = Number(target.searchParams.get('limit') ?? 50);
   assert.ok(Array.isArray(data) && data.length <= limit, `Invalid page for ${target}`);
   if (next === null) return { data, next };
@@ -128,7 +130,17 @@ test('Public contract, browser access and structured client errors', async () =>
 });
 
 test('Current catalog, versioned regional evidence and GeoParquet delivery', async t => {
-  const facets = await json(url('/v1/facets'));
+  // A CDN hit must not stretch the freshness period of a changing catalog
+  // to hours, leaving totals behind recently promoted releases.
+  const facetURL = url('/v1/facets');
+  for (let i = 0; i < 2; i++) {
+    const response = await request(facetURL);
+    const age = response.headers.get('cache-control')?.match(/\bmax-age=(\d+)/);
+    assert.ok(age && Number(age[1]) <= 300, 'Stale catalog policy');
+    await response.body.cancel();
+  }
+  const stats = await request(facetURL, 200, 'GET', { 'Cache-Control': 'no-store' });
+  const facets = await stats.json();
   assert.ok(Number.isSafeInteger(facets.total) && facets.total > facets.indexed);
   assert.ok(Number.isSafeInteger(facets.indexed) && facets.indexed > 0);
   for (const values of [facets.topics, facets.regions]) {

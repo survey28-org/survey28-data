@@ -110,15 +110,16 @@ def build(source, work):
                              file=file, bytes=size, sha256=sha)
     if not datasets:
         raise ValueError(f'No datasets from {source}')
+    root = Path(__file__).resolve().parent.parent
+    recipe = [root / 'requirements.txt', *sorted((root / 'ingest').rglob('*.py'))]
     contents = {'source': source, 'adapter_sha256': digest(Path(adapter.__file__)),
+                'recipe': {str(path.relative_to(root)): digest(path) for path in recipe},
                 'datasets': list(datasets.values())}
     tmp = manifest.with_suffix('.tmp')
     tmp.write_bytes(canonical(contents))
     tmp.replace(manifest)
     print(f'{source}: {len(datasets):,} datasets; {sum(d["count"] for d in datasets.values()):,} cells')
-    for item in datasets.values():
-        if item['count']:
-            print(item['id'], item['release'], item['count'], item['bbox'], item['bytes'])
+    print(f'Manifest SHA-256: {digest(manifest)}')
 
 
 if __name__ == '__main__':

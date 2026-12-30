@@ -20,6 +20,12 @@ For reproducible analysis, save the dataset ID and release. Request `/v1/dataset
 | --- | --- |
 | `catalog` | DataCite publisher deposits and government CKAN catalogs in Australia, Canada, Ireland and the United States. Registry metadata only. |
 | `minerals` | Geoscience Australia metal inventories, USGS Alaska Resource Data File and a global porphyry copper compilation. Record counts, not reserves. |
+| `mrds` | [Global USGS mineral reports](https://survey28.org/data/catalog?dataset=global-mrds). Compare reported commodities, combinations, development status and record quality. Historical reports are not an inventory of operating mines. |
+| `canada` | [Canadian mineral inventories](https://survey28.org/data/catalog?topic=Mining&region=Canada) from Yukon, Québec, Nova Scotia, New Brunswick and Natural Resources Canada. Regional deposit models, selected grades and tonnage medians, work history and project stages. |
+| `bedrock` | Western Australia 1:100,000 geological maps. Surface units, area by rock descriptions and mapped fault and shear traces. Legend categories overlap. |
+| `gravity` | Geoscience Australia land surveys. Regional distributions of paired Bouguer and free-air gravity anomalies at stations selected for gridding, including support and limited-control counts. |
+| `airborne` | Geoscience Australia total magnetic intensity survey grids. Percentiles, variability and valid-node support. Sampled grid nodes are not independent flight measurements. |
+| `alberta` | Lake bathymetry from Alberta's published contours. Depths describe surveyed lines rather than the lake floor between them. |
 | `nt` | Regional drilling evidence from the Northern Territory Geological Survey. |
 | `geochemistry` | USGS soil chemistry at matched depths, with bounds for censored results. |
 | `water` | USGS groundwater depths and changes at matched wells and months. |
@@ -33,7 +39,10 @@ Use Node 24, `uv`, `zip` and a signed-in Google Colab account. Run from this dir
 
 ```sh
 node ops/refresh.mjs geochemistry
-node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" catalog minerals nt water geochemistry magnetics
+node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" canada mrds
+node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" gravity
+node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" bedrock
+node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" airborne
 ```
 
 Run one publishing command at a time. Each invocation rotates the upload token and obtains a short-lived database role, with no account credentials in the compute job. It streams approved originals to private R2 blocks and records their order in a private manifest. Source files with unsuitable redistribution terms or sensitive content need not be retained. The manifest includes the recipe hash, source attribution, release IDs, file checksums and observation counts. Record the manifest key printed by each run.
@@ -42,7 +51,9 @@ Each adapter is a **complete snapshot**. The loader stages its records, uploads 
 
 ### Add a publisher
 
-Implement `build(work)` in `ingest/sources/<name>.py`. Follow the release contract in `ingest/release.py` and an existing adapter. Use a distinct, stable ID per dataset. Never reuse another adapter’s IDs. Record license, attribution, method, limits and field units; do not label a registry update as a publication date. Use `work/raw/` only for authorized private retention. Read inputs as data, never as code. Before promotion, independently review permission, coordinates, units, nulls and missingness. Exclude sensitive subjects and access details. Suppress sparse exploration bins; do not publish raw sites. Uranium requires separate manual review.
+Implement `build(work)` in `ingest/sources/<name>.py`. Follow the release contract in `ingest/release.py` and an existing adapter. Use a distinct, stable ID per dataset. To upgrade a registry citation, use that exact ID and source URL with newer measured data. Its previous releases remain citable; future registry refreshes cannot downgrade it. Never reuse another measured adapter’s IDs.
+
+Record license, attribution, method, limits and field units; do not label a registry update as a publication date. Use `work/raw/` only for authorized private retention. Read inputs as data, never as code. Before promotion, independently review permission, coordinates, units, nulls and missingness. Exclude sensitive subjects and access details. Suppress sparse exploration bins; do not publish raw sites. Uranium requires separate manual review.
 
 ## Operate and verify
 
