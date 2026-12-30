@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Survey 28 Data",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. For bulk analysis use the dataset's `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL; following it preserves the filters and position, not a snapshot."
   },
   "servers": [{ "url": "https://api.survey28.org" }],
@@ -88,6 +88,7 @@
           "description": "Use true for regional observations with a download, false for publisher pointers only. Omit for both. Only lowercase true and false are accepted.",
           "schema": { "type": "boolean" }, "example": true
         },
+        { "$ref": "#/components/parameters/Symbol" },
         { "$ref": "#/components/parameters/BoundingBox" },
         { "$ref": "#/components/parameters/Limit" },
         { "$ref": "#/components/parameters/Cursor" }
@@ -96,7 +97,7 @@
         "tags": ["Catalog"],
         "operationId": "listDatasets",
         "summary": "Find datasets by text, topic, region, availability or observation coverage",
-        "description": "One current release per dataset, sorted by ascending ID. A bbox requires at least one intersecting regional observation, not just overlap with the dataset's outer extent. Cannot combine bbox with indexed=false. [Try Northern Territory coverage](https://api.survey28.org/v1/datasets?bbox=130,-22,135,-18&limit=5).",
+        "description": "One current release per dataset, sorted by ascending ID. With bbox or symbol, matched counts regional observations that satisfy all supplied record filters. At least one must match, not just the outer extent. Neither filter can be used with indexed=false. [Find copper assays in the western US](https://api.survey28.org/v1/datasets?bbox=-120,35,-115,40&symbol=Cu).",
         "responses": {
           "200": { "$ref": "#/components/responses/DatasetPage" },
           "400": { "$ref": "#/components/responses/Invalid" },
@@ -368,7 +369,7 @@
     "parameters": {
       "Symbol": {
         "name": "symbol", "in": "query",
-        "description": "Exact case-sensitive chemical symbol from /v1/facets. On observations, include only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
+        "description": "Exact case-sensitive chemical symbol from /v1/facets. On datasets and observations, match only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
         "schema": { "type": "string", "pattern": "^[A-Z][a-z]?$" }, "example": "Cu"
       },
       "BoundingBox": {
@@ -474,6 +475,7 @@
             "description": "Observation property names mapped to definitions and units."
           },
           "count": { "type": "integer", "minimum": 0, "description": "Number of regional observations, not sites or individual source records." },
+          "matched": { "type": "integer", "minimum": 1, "description": "Only in dataset searches with bbox or symbol. Number of regional records satisfying all supplied record filters, including boundary contacts. Count and download still cover the whole release." },
           "bbox": { "description": "Extent of the indexed bins, or null for a metadata pointer." },
           "download": { "description": "Immutable derived GeoParquet URL, or null for a metadata pointer." },
           "bytes": { "description": "Complete file size in bytes, or null without a file." },

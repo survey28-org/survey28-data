@@ -36,19 +36,37 @@ function search(sql, q) {
   return sql`and ${text} like lower(${pattern}) escape '!'`;
 }
 
-function datasets(sql, { filters: { q, topic, region, indexed, bbox }, after, limit }) {
-  return sql`select ${metadata(sql)} from datasets d
-    join releases r on (r.dataset, r.release) = (d.id, d.release)
+// The boxes are axis-aligned, so four inclusive comparisons give the exact
+// ST_Intersects result using just the covering index, even for a world query.
+function touches(sql, bbox) {
+  const [west, south, east, north] = wrap(bbox);
+  const longitude = west < east ? sql`o.west <= ${east} and o.east >= ${west}`
+    : sql`o.west <= ${east} or o.east >= ${west}`;
+  return sql`o.south <= ${north} and o.north >= ${south} and (${longitude})`;
+}
+
+function assay(sql, symbol) {
+  return sql`o.properties ? 'symbol' and o.properties->>'symbol' = ${symbol}`;
+}
+
+function datasets(sql, { filters: { q, topic, region, indexed, bbox, symbol }, after, limit }) {
+  const filtered = bbox || symbol;
+  return sql`select ${metadata(sql)} ${filtered ? sql`, hits.matched` : sql``}
+    from datasets d join releases r on (r.dataset, r.release) = (d.id, d.release)
+    ${filtered ? sql`join (
+      select o.dataset, o.release, count(*)::int as matched from observations o
+      where true
+        ${after ? sql`and o.dataset > ${after[0]}` : sql``}
+        ${bbox ? sql`and ${touches(sql, bbox)}` : sql``}
+        ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
+      group by o.dataset, o.release
+    ) hits on (hits.dataset, hits.release) = (d.id, d.release)` : sql``}
     where true
       ${after ? sql`and d.id > ${after[0]}` : sql``}
       ${q ? search(sql, q) : sql``}
       ${topic ? sql`and lower(r.topic) = lower(${topic})` : sql``}
       ${region ? sql`and lower(r.region) = lower(${region})` : sql``}
-      ${indexed || bbox ? sql`and r.count > 0` : indexed === false ? sql`and r.count = 0` : sql``}
-      ${bbox ? sql`and exists (
-        select from observations o where (o.dataset, o.release) = (r.dataset, r.release)
-          and ${intersects(sql, bbox)}
-      )` : sql``}
+      ${indexed || filtered ? sql`and r.count > 0` : indexed === false ? sql`and r.count = 0` : sql``}
     order by d.id limit ${limit + 1}`;
 }
 
@@ -66,17 +84,22 @@ function releases(sql, { filters: { dataset }, after, limit }) {
     order by r.retrieved desc, r.release desc limit ${limit + 1}`;
 }
 
-function intersects(sql, [west, south, east, north]) {
-  // A box ending exactly at the dateline also touches the other side. Use a
-  // line there rather than passing a degenerate polygon to ST_Intersects.
+// A box ending exactly at the dateline also touches the other side.
+function wrap([west, south, east, north]) {
+  if (west === -180 && east !== 180) west = 180;
+  else if (east === 180 && west !== -180) east = -180;
+  return [west, south, east, north];
+}
+
+function intersects(sql, bbox) {
+  const [west, south, east, north] = wrap(bbox);
+  // Use a line at the seam rather than a degenerate polygon.
   function part(left, right) {
     const shape = left === right
       ? sql`ST_MakeLine(ST_Point(${left}, ${south}, 4326), ST_Point(${left}, ${north}, 4326))`
       : sql`ST_MakeEnvelope(${left}, ${south}, ${right}, ${north}, 4326)`;
     return sql`ST_Intersects(o.geom, ${shape})`;
   }
-  if (west === -180 && east !== 180) west = 180;
-  else if (east === 180 && west !== -180) east = -180;
   if (west < east) return part(west, east);
   return sql`(${part(west, 180)} or ${part(-180, east)})`;
 }
@@ -108,7 +131,7 @@ function observations(sql, { filters: { dataset, release, bbox, near, radius, sy
       ${release ? sql`and o.release = ${release}` : sql``}
       ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
       ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
-      ${symbol ? sql`and o.properties ? 'symbol' and o.properties->>'symbol' = ${symbol}` : sql``}
+      ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
       ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
         : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}
     order by o.dataset, o.id limit ${limit + 1}`;
@@ -126,7 +149,7 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
       'context', case
         when o.properties ? 'symbol' then jsonb_strip_nulls(jsonb_build_object(
           'symbol', o.properties->'symbol', 'method', o.properties->'method',
-          'study', o.properties->'study', 'origin', o.properties->'origin',
+          'study', o.properties->'study', 'study_year', o.properties->'study_year', 'origin', o.properties->'origin',
           'medium', o.properties->'medium', 'country', o.properties->'country',
           'positions', o.properties->'positions', 'sites', o.properties->'sites'))
         when o.properties ? 'sheet' then jsonb_build_object('sheet', o.properties->'sheet')

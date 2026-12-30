@@ -118,6 +118,7 @@ test('Public contract, browser access and structured client errors', async () =>
   for (const query of [
     'limit=0', 'limit=201', 'limit=1&limit=2', 'indexed=1', 'q=%20', 'cursor=!',
     'bbox=0,0,1', 'bbox=0,0,0,1', 'bbox=180,0,-180,1', 'bbox=-1,-1,1,1&indexed=false',
+    'symbol=cu', 'symbol=Cu&indexed=false', 'symbol=Cu&symbol=Zn',
   ]) {
     await failure(url(`${datasets}?${query}`));
   }
@@ -133,6 +134,23 @@ test('Chemical symbols constrain assay records, not accompanying maps', async ()
   const facets = await request(url('/v1/facets'), 200, 'GET', { 'Cache-Control': 'no-store' });
   const { symbols } = await facets.json();
   assert.ok(symbols.includes('Cu') && symbols.includes('Zn'));
+  // An assay in another part of the same release must not count. The count
+  // is of records, including edge contacts, not distinct sites or cell areas.
+  const window = { symbol: 'Cu', bbox: '-124,38,-122,40' };
+  const copper = await page(url(datasets, window));
+  assert.ok(copper.data.some(d => d.id === 'us-soil-geochemistry'));
+  for (const d of copper.data) {
+    const rows = await page(url(observations, { ...window, dataset: d.id, release: d.release, limit: 200 }));
+    assert.ok(rows.data.length > 0);
+    if (!rows.next) assert.equal(d.matched, rows.data.length);
+    assert.ok(d.matched > 0 && d.matched <= d.count);
+    assert.ok(rows.data.every(r => r.properties.symbol === 'Cu'));
+  }
+  const catalog = await page(url(datasets, { symbol: 'Cu', limit: 1 }));
+  assert.ok(catalog.next);
+  assert.equal(catalog.next.searchParams.get('symbol'), 'Cu');
+  await failure(url(catalog.next, { symbol: 'Zn' }));
+  assert.deepEqual(await page(url(datasets, { symbol: 'Xx' })), { data: [], next: null });
   const dataset = 'us-soil-geochemistry';
   const release = '37106c572f7cbd44';
   const bbox = '-124,38,-122,40';
@@ -316,7 +334,15 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
     assert.ok(europe.data.every(d => d.count > 0));
     const bbox = '177,-40,-177,-37';
     const inPacific = await page(url(datasets, { bbox, limit: 200 }));
-    assert.ok(inPacific.data.some(d => d.id === 'emag2'));
+    for (const box of [bbox, '-180,-40,-178,-37', '178,-40,180,-37']) {
+      const area = box === bbox ? inPacific : await page(url(datasets, { bbox: box, limit: 200 }));
+      const magnetic = area.data.find(d => d.id === 'emag2');
+      const result = await page(url(observations, { dataset: magnetic.id, release: magnetic.release, bbox: box, limit: 200 }));
+      assert.equal(result.next, null);
+      assert.ok(result.data.length > 0);
+      assert.equal(magnetic.matched, result.data.length);
+      assert.equal(magnetic.count, indexed.find(d => d.id === magnetic.id).count);
+    }
 
     const window = '130,-22,135,-18';
     const first = await page(url(datasets, { bbox: window, limit: 1 }));

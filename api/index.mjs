@@ -19,7 +19,8 @@ const discovery = {
     compare: `${base}/compare?bbox=118.5,-26.5,119,-26&signals=au-mineral-occurrences:records,ga-gravity-201063:bouguer_median`,
   },
   usage: [
-    'No API key required. Search datasets with q, topic, region, indexed or bbox. Follow next for more results.',
+    'No API key required. Search datasets with q, topic, region, indexed, bbox or symbol. Follow next for more results.',
+    'With bbox or symbol, matched counts the records passing both filters; count covers the entire release.',
     'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
     'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
     'Compare two to four datasets at /v1/compare with bbox and signals=dataset:field,dataset:field. Save pinned for reproduction.',

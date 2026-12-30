@@ -32,15 +32,17 @@ function text(name, value) {
   return value;
 }
 
-function catalog({ q, topic, region, indexed, bbox }) {
+function catalog({ q, topic, region, indexed, bbox, symbol }) {
   if (indexed !== undefined && indexed !== 'true' && indexed !== 'false') {
     invalid('indexed must be true or false.');
   }
-  if (indexed === 'false' && bbox !== undefined) invalid('Metadata-only records cannot be filtered by bbox.');
+  if (indexed === 'false' && (bbox !== undefined || symbol !== undefined)) {
+    invalid('Metadata-only records cannot be filtered by bbox or symbol.');
+  }
   return {
     q: text('q', q), topic: text('topic', topic), region: text('region', region),
     indexed: indexed === undefined ? undefined : indexed === 'true',
-    bbox: boundingBox(bbox),
+    bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol),
   };
 }
 
@@ -144,7 +146,7 @@ export function parseQuery(url) {
   }
   if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals', 'symbol']));
   if (url.pathname === '/v1/datasets') {
-    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'limit', 'cursor']);
+    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'symbol', 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {
