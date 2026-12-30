@@ -91,6 +91,16 @@ uv run --no-project --with requests==2.34.2 python -B -m ops.watch > watch.json
 
 A new ID can describe existing data, and an edited citation need not imply new measurements. Verify the original edition, rights, sensitivity, units and geographic support before building a release. The monitor does not download source files or have permission to publish.
 
+## Continuous research
+
+[Scheduler status](https://research.survey28.org/status) reports the latest tick, licensed citations screened, candidates, retries and agent activity. Every five minutes the research Worker checks up to six citations against official CKAN and DataCite records. It adds new catalog editions daily, skips retired or promoted records, and rechecks after 30 days. These are **leads**, not measured datasets. A file format or mention of a measurement does not establish access, rights or quality.
+
+Apply `research/schema.sql` once after `schema.sql`. Use a separate uncached Hyperdrive role with only `USAGE` on schema `research`, `SELECT` on `research.current`, `SELECT, UPDATE` on `research.control` and `SELECT, INSERT, UPDATE` on `research.jobs`. Use `npm run deploy:research` for that Worker. `npm run test:research` needs a direct short-lived research login in `RESEARCH_DATABASE_URL` and two eligible citations. It rolls back all changes.
+
+For optional agent review, use a personal, managed Cloudroom project with GitHub access limited to this repository, no additional repos, no machine access and no model fallback. Create one fresh-thread webhook Loop with `research/director.md` as the prompt, Codex `gpt-6.3-astra` at `xhigh`, `--secrets none` and Mac access off. Store the webhook URL only via `npx wrangler secret put CLOUDROOM_WEBHOOK -c research/wrangler.jsonc`. Without it, screening runs alone. The scheduler dispatches at most two candidates every six hours, gives a lost handoff one more attempt and suspends delivery after three consecutive transport failures. Review agent reports and draft PRs before a Colab build. A report never grants access to storage or publication.
+
+Pause both stages with `UPDATE research.control SET enabled=false` or remove the webhook secret to stop only new agent assignments. Restore `enabled=true` to resume. After fixing a delivery problem reset `dispatch_errors=0`. Inspect `research.jobs` for failures, expired assignments and receipts. Never log or publish the private token column. Pause does not cancel work already sent.
+
 ## Refresh on remote compute
 
 Use Node 24, `uv`, `zip` and a signed-in Google Colab account. Run from this directory. The first command builds and validates on a disposable CPU runtime **without** publishing. No datasets are copied back. The second also publishes; run it only as an authorized maintainer with a reviewed checkout. It uses the signed-in PlanetScale and Cloudflare CLIs, `psql` 17+ and `npm ci`.

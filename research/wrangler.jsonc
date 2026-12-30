@@ -1,0 +1,11 @@
+{
+  "name": "survey28-research",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "research.survey28.org", "custom_domain": true }],
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "0f21481e2248464a9d06fbc4b6e47ac5" }]
+}

@@ -6,7 +6,9 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "test": "node --test test/live.mjs",
-    "check": "wrangler deploy --dry-run && wrangler deploy --dry-run -c upload/wrangler.jsonc"
+    "check": "wrangler deploy --dry-run && wrangler deploy --dry-run -c upload/wrangler.jsonc && wrangler deploy --dry-run -c research/wrangler.jsonc",
+    "deploy:research": "wrangler deploy -c research/wrangler.jsonc",
+    "test:research": "node --test test/research.mjs"
   },
   "dependencies": { "postgres": "4.4.0" },
   "devDependencies": { "wrangler": "4.173.1" }

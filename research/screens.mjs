@@ -1,0 +1,6 @@
+// Mirror the catalogue screens on unexcerpted, current registry text. These
+// flags veto research selection only, never confer redistribution permission.
+export const omit = /uranium|\b(?:uranin\w*|uraniferous|uranyl|pitchblende|yellowcake|carnotite|thorium|radon|radium|plutonium|radioactiv\w*|radionuclide\w*|radiometr\w*|nuclear|gamma[ -]?ray\w*|u3o8|uo2|(?:23[458][ -]?)?u(?!\.s\.)|u[ -]?23[458]|military|munition\w*|weapon\w*|naval|air force|archaeolog\w*|archeolog\w*|heritage|sacred|burial\w*|indigenous|tribal|first nations|endangered|threatened species|nesting|habitat|protected species|sensitive sites?|confidential|private property|access instructions|withdrawn|retracted|superseded|deprecated)\b/i;
+export const site = /\b(?:mine|prospect|shaft|adit|quarry|bore[ -]?hole|drill[ -]?hole|well(?! as\b)|cave|tunnel|wellhead\w*|intake structures?|site (?:no\.?|number|id|#)\s*\w+)\b/i;
+export const location = /[°º′″]|\b(?:latitude|longitude|lat|lon|northing|easting|utm|coordinates?)\b|\b(?:long|[NSEW])\.?\s*[:=]?\s*\d+\.\d+|\d\.\d{3,}|\b\d+\.\d+[,; ]+[-+−]?\d+\.\d+|\b\d+\s*(?:degrees?|[NSEW])\b|\b\d{5,}\b|\b\d+\s*(?:m|km|miles?|feet)\s+(?:north|south|east|west|[nsew]{1,3})\b/i;
+export const excludedTitle = /\b(?:mines|prospects|shafts|wells|quarries|boreholes|drillholes|sites|fly[ -]?through|animation|video)\b/i;
