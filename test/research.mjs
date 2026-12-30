@@ -5,6 +5,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import postgres from 'postgres';
 import { claim, finish, assign, report } from '../research/queue.mjs';
+import worker from '../research/index.mjs';
+
+test('public callers and single-use receipt tokens cannot reserve work', async () => {
+  const secret = 'ab'.repeat(32);
+  for (const [method, auth, expected] of [
+    ['GET', secret, 404],
+    ['POST', '', 401],
+    ['POST', crypto.randomUUID(), 401],
+    ['POST', 'ab'.repeat(31) + 'aa', 401],
+  ]) {
+    const request = new Request('https://research.survey28.org/claim', {
+      method, headers: { Authorization: `Bearer ${auth}` },
+    });
+    assert.equal((await worker.fetch(request, { RESEARCH_KEY: secret })).status, expected);
+  }
+  const disabled = new Request('https://research.survey28.org/claim', { method: 'POST' });
+  assert.equal((await worker.fetch(disabled, {})).status, 401);
+});
 
 const rollback = new Error('expected rollback');
 
@@ -44,13 +62,22 @@ test('one scanner per lease and one accepted receipt per current assignment', as
       await sql`update research.jobs set sent=now()-interval '1 day' where dataset=${a.id} and release=${a.release}`;
       const [second] = await assign(sql);
       assert.notEqual(first.token, second.token);
-      const result = { decision: 'hold', note: 'No machine-readable locations in this release.' };
+      const result = { decision: 'shortlist', note: 'Check the sample method against the data dictionary before import.' };
       assert.equal(await report(sql, first.token, result), false);
       assert.equal(await report(sql, second.token, result), true);
       assert.equal(await report(sql, second.token, result), false);
+      const [saved] = await sql`select result from research.jobs where dataset=${a.id} and release=${a.release}`;
+      assert.deepEqual(saved.result, result);
       await sql`update research.control set next_dispatch=now()`;
       assert.deepEqual([...(await assign(sql))], []);
-      await sql`update research.control set next_scan=now(), enabled=false`;
+      await sql`update research.jobs set attempts=0,sent=null,received=null where dataset=${a.id}`;
+      await sql`update research.control set dispatch_errors=2,last_dispatch=now()-interval '7 hours'`;
+      await sql`update research.jobs set sent=now()-interval '7 hours',attempts=1 where dataset=${a.id}`;
+      assert.deepEqual([...(await assign(sql))], []);
+      const [paused] = await sql`select dispatch_errors from research.control`;
+      assert.equal(paused.dispatch_errors, 3);
+      await sql`update research.control set next_scan=now(),dispatch_errors=0,enabled=false`;
+      assert.deepEqual([...(await assign(sql))], []);
       assert.deepEqual([...(await claim(sql))], []);
       throw rollback;
     }), err => err === rollback);

@@ -32,9 +32,16 @@ export async function finish(sql, job, finding) {
 }
 
 export async function assign(sql) {
-  const [control] = await sql`select singleton from research.control where enabled and next_dispatch<=now()
-    and dispatch_errors<3 for update`;
+  // Judge a handoff only after its whole receipt window has expired. A sleeping
+  // laptop makes no claims and consumes neither attempts nor the failure budget.
+  const [control] = await sql`select case when (select bool_and(received is null)
+      from research.jobs where sent=last_dispatch) then dispatch_errors+1 else 0 end as misses
+    from research.control where enabled and next_dispatch<=now() and dispatch_errors<3 for update`;
   if (!control) return [];
+  if (control.misses >= 3) {
+    await sql`update research.control set dispatch_errors=3`;
+    return [];
+  }
   const jobs = await sql`with batch as (
       select c.id,c.release from research.jobs j join research.current c on (c.id,c.release)=(j.dataset,j.release)
       where j.verdict='candidate' and j.failures=0 and j.lease is null and j.due>now()
@@ -43,7 +50,8 @@ export async function assign(sql) {
     ) update research.jobs j set attempts=attempts+1,token=gen_random_uuid(),sent=now()
       from batch b where (j.dataset,j.release)=(b.id,b.release)
       returning b.id,b.release,j.token`;
-  if (jobs.length) await sql`update research.control set next_dispatch=now()+interval '6 hours',last_dispatch=now()`;
+  if (jobs.length) await sql`update research.control set next_dispatch=now()+interval '6 hours',
+    last_dispatch=now(),dispatch_errors=${control.misses}`;
   return jobs;
 }
 
@@ -60,6 +68,8 @@ export async function status(sql) {
         'retrying',count(*) filter(where j.failures>0),
         'candidates',count(*) filter(where j.verdict='candidate' and j.failures=0),
         'reviewed',count(j.received),
+        'shortlisted',count(*) filter(where j.result->>'decision'='shortlist'),
+        'in_review',count(*) filter(where j.received is null and j.sent>now()-interval '6 hours'),
         'awaiting_recovery',count(*) filter(where j.attempts=2 and j.received is null
           and j.sent<=now()-interval '6 hours'))
        from research.current c left join research.jobs j on (c.id,c.release)=(j.dataset,j.release)) as queue
