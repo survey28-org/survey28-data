@@ -167,6 +167,13 @@ test('Compare pinned surveys at native resolutions without counting shared borde
   assert.equal(nullable.signals[0].cells['q461-208'].value, null);
   assert.equal(nullable.overlaps.length, 1);
   assert.deepEqual(await json(apiLink(nullable.pinned)), nullable);
+  // Repeated surveys share bounds, not an observation ID or a matched date.
+  const time = await json(url(path, { bbox: '-122.5,37.5,-122,38',
+    signals: 'us-groundwater-depth@641bca4c2c87b509:depth_p50_m,us-groundwater-change@3d93b9ffdc60028b:change_p50_m' }));
+  assert.deepEqual(new Set(time.overlaps.map(row => row.join('/'))),
+    new Set(['2015', '2020', '2025'].flatMap(year =>
+      ['2015-2020', '2015-2025', '2020-2025'].map(span => `${year}-115-255/${span}-115-255`))));
+  assert.equal(time.signals[0].cells['2025-115-255'].value, 2.246);
   const wrapped = await json(url(path, { bbox: '179,-40,-179,-37', signals: 'emag2:median,nt-drilling:holes' }));
   assert.deepEqual(wrapped.overlaps, []);
   const longitudes = Object.values(wrapped.signals[0].cells).map(c => c.bbox[0]);
