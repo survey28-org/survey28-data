@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const API = 'https://api.survey28.org';
+const FILES = 'https://data.survey28.org';
+const datasets = '/v1/datasets';
+const observations = '/v1/observations';
+const slug = /^[a-z0-9][a-z0-9-]{0,95}$/;
+
+function url(path, params = {}) {
+  const target = new URL(path, API);
+  for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
+  return target;
+}
+
+function apiLink(href) {
+  const link = new URL(href);
+  assert.equal(link.origin, API);
+  return link;
+}
+
+async function request(target, status = 200, method = 'GET', headers = {}) {
+  const response = await fetch(target, {
+    method,
+    headers: { Origin: 'https://example.org', ...headers },
+    redirect: 'error',
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (response.status !== status) {
+    // Do not consume a full object if the server ignored Range.
+    await response.body?.cancel();
+    assert.equal(response.status, status, `${method} ${target}: expected ${status}, got ${response.status}`);
+  }
+  assert.equal(response.headers.get('access-control-allow-origin'), '*', `CORS on ${target}`);
+  return response;
+}
+
+async function json(target, status, method) {
+  const response = await request(target, status, method);
+  assert.match(response.headers.get('content-type'), /^application\/json\b/i);
+  return response.json();
+}
+
+async function failure(target, status = 400, code = 'invalid_request', method) {
+  const { error } = await json(target, status, method);
+  assert.equal(error.code, code, String(target));
+  assert.ok(error.message.trim(), `Missing error message on ${target}`);
+}
+
+async function preflight(target, requestedHeaders) {
+  const headers = { 'Access-Control-Request-Method': 'GET' };
+  if (requestedHeaders) headers['Access-Control-Request-Headers'] = requestedHeaders;
+  const response = await request(target, 204, 'OPTIONS', headers);
+  assert.match(response.headers.get('access-control-allow-methods'), /\bGET\b/);
+  if (requestedHeaders) assert.match(response.headers.get('access-control-allow-headers'), /\brange\b|\*/i);
+}
+
+async function page(target) {
+  const { data, next } = await json(target);
+  const limit = Number(target.searchParams.get('limit') ?? 50);
+  assert.ok(Array.isArray(data) && data.length <= limit, `Invalid page for ${target}`);
+  if (next === null) return { data, next };
+  const link = apiLink(next);
+  assert.equal(link.pathname, target.pathname);
+  assert.ok(link.searchParams.get('cursor'));
+  assert.notEqual(link.searchParams.get('cursor'), target.searchParams.get('cursor'));
+  assert.equal(data.length, limit);
+  return { data, next: link };
+}
+
+function bounds(box) {
+  assert.ok(Array.isArray(box) && box.length === 4 && box.every(Number.isFinite));
+  const [w, s, e, n] = box;
+  assert.ok(-180 <= w && w < e && e <= 180 && -90 <= s && s < n && n <= 90);
+}
+
+function dataset(d, indexed) {
+  assert.match(d.id, slug);
+  assert.match(d.release, /^[0-9a-f]{16}$/);
+  for (const key of ['title', 'description', 'publisher', 'topic', 'region', 'license', 'methodology']) {
+    assert.ok(d[key].trim(), `${d.id}: missing ${key}`);
+  }
+  assert.equal(new URL(d.source).protocol, 'https:');
+  if (indexed || d.license_url !== '') assert.equal(new URL(d.license_url).protocol, 'https:');
+  assert.ok(Number.isFinite(Date.parse(d.retrieved)));
+  if (d.published !== null) assert.match(d.published, /^\d{4}-\d\d-\d\d$/);
+  assert.ok(Number.isSafeInteger(d.count) && d.count >= 0);
+  assert.equal(d.count > 0, indexed);
+  if (!indexed) {
+    assert.deepEqual(d.fields, {});
+    for (const key of ['bbox', 'download', 'bytes', 'sha256']) assert.equal(d[key], null);
+    return;
+  }
+  bounds(d.bbox);
+  assert.ok(Object.keys(d.fields).length);
+  for (const field of Object.values(d.fields)) {
+    assert.ok(field.description.trim());
+    assert.ok(field.unit === null || typeof field.unit === 'string');
+  }
+  assert.equal(d.download, `${FILES}/v1/${d.id}/${d.release}.parquet`);
+  assert.ok(Number.isSafeInteger(d.bytes) && d.bytes > 12);
+  assert.match(d.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(d.release, d.sha256.slice(0, 16));
+}
+
+test('Public contract, browser access and structured client errors', async () => {
+  const service = await json(url('/v1'));
+  const spec = await json(apiLink(service.openapi));
+  assert.match(spec.openapi, /^3\.1\./);
+  await preflight(url(datasets));
+  const head = await request(url(datasets, { limit: 1 }), 200, 'HEAD');
+  assert.match(head.headers.get('content-type'), /^application\/json\b/i);
+  await failure(url(datasets), 405, 'method_not_allowed', 'POST');
+  await failure(url(`${datasets}/survey28-nonexistent-dataset`), 404, 'not_found');
+  await failure(url(`${datasets}/survey28-nonexistent-dataset/releases`), 404, 'not_found');
+  for (const query of ['limit=0', 'limit=201', 'limit=1&limit=2', 'indexed=1', 'q=%20', 'cursor=!']) {
+    await failure(url(`${datasets}?${query}`));
+  }
+  await failure(url('/v1/facets?limit=1'));
+  for (const query of [
+    '', 'bbox=0,0,1', 'bbox=180,-10,-180,10', 'bbox=-10,5,10,5', 'near=181,0',
+    'near=0,0&bbox=-10,-10,10,10', 'near=0,0&radius_km=501',
+    'dataset=nt-drilling&radius_km=1', 'bbox=-10,-10,10,10&release=0000000000000000',
+  ]) await failure(url(`${observations}?${query}`));
+});
+
+test('Current catalog, versioned regional evidence and GeoParquet delivery', async t => {
+  const facets = await json(url('/v1/facets'));
+  assert.ok(Number.isSafeInteger(facets.total) && facets.total > facets.indexed);
+  assert.ok(Number.isSafeInteger(facets.indexed) && facets.indexed > 0);
+  for (const values of [facets.topics, facets.regions]) {
+    assert.ok(values.length > 0 && values.every(value => value.trim()));
+    assert.equal(new Set(values).size, values.length);
+  }
+  const indexed = [];
+  let target = url(datasets, { indexed: true, limit: 200 });
+  while (target) {
+    const { data, next } = await page(target);
+    for (const d of data) {
+      dataset(d, true);
+      assert.ok(facets.topics.includes(d.topic) && facets.regions.includes(d.region));
+      indexed.push(d);
+    }
+    assert.ok(indexed.length <= facets.indexed);
+    target = next;
+  }
+  assert.equal(indexed.length, facets.indexed);
+  assert.deepEqual(indexed.map(d => d.id), [...new Set(indexed.map(d => d.id))].sort());
+  const records = indexed.reduce((sum, d) => sum + d.count, 0);
+  const bytes = indexed.reduce((sum, d) => sum + d.bytes, 0);
+  t.diagnostic(`${facets.total} current datasets: ${indexed.length} regional indexes, ${facets.total - indexed.length} metadata pointers; ${facets.topics.length} topics, ${facets.regions.length} regions`);
+  t.diagnostic(`${records} regional observations; ${bytes} advertised GeoParquet bytes across ${new Set(indexed.map(d => d.publisher)).size} indexed publishers`);
+
+  const sample = indexed.find(d => d.id === 'nt-drilling');
+  assert.ok(sample?.count >= 3, 'Published drilling example needs at least three regional observations');
+  const detail = `${datasets}/${sample.id}`;
+  const pin = { dataset: sample.id, release: sample.release };
+
+  await t.test('Catalog cursors, text and exact filters, and metadata-only sources', async () => {
+    const first = await page(url(datasets, { limit: 1 }));
+    assert.ok(first.next);
+    const second = await page(url(first.next, { limit: 2 }));
+    assert.equal(second.data.length, Math.min(2, facets.total - 1));
+    assert.ok(first.data[0].id < second.data[0].id);
+    await failure(url(first.next, { indexed: true }));
+    await failure(url(observations, { ...pin, cursor: first.next.searchParams.get('cursor') }));
+
+    const pointers = await page(url(datasets, { indexed: false, limit: 2 }));
+    assert.equal(pointers.data.length, Math.min(2, facets.total - indexed.length));
+    for (const d of pointers.data) dataset(d, false);
+    const empty = await page(url(observations, { dataset: pointers.data[0].id, limit: 1 }));
+    assert.deepEqual(empty, { data: [], next: null });
+
+    for (const [key, value] of [['topic', sample.topic], ['region', sample.region], ['q', sample.title.slice(0, 12).trim()], ['q', '%']]) {
+      const needle = value.toLowerCase();
+      const expected = indexed.filter(d => key === 'q'
+        ? `${d.title} ${d.description} ${d.publisher}`.toLowerCase().includes(needle)
+        : d[key].toLowerCase() === needle);
+      const filtered = await page(url(datasets, { indexed: true, [key]: ` ${value.toUpperCase()} `, limit: 3 }));
+      assert.deepEqual(filtered.data, expected.slice(0, 3));
+      assert.equal(Boolean(filtered.next), expected.length > 3);
+    }
+  });
+
+  await t.test('Current, pinned and historical metadata agree on attribution and digest', async () => {
+    assert.deepEqual(await json(url(detail)), sample);
+    assert.deepEqual(await json(url(detail, { release: sample.release })), sample);
+    const seen = new Set();
+    let history = url(`${detail}/releases`, { limit: 2 });
+    let prior;
+    while (history) {
+      const { data, next } = await page(history);
+      for (const d of data) {
+        dataset(d, d.count > 0);
+        assert.equal(d.id, sample.id);
+        assert.ok(!seen.has(d.release));
+        seen.add(d.release);
+        if (prior) {
+          assert.ok(Date.parse(prior.retrieved) > Date.parse(d.retrieved) ||
+            (prior.retrieved === d.retrieved && prior.release > d.release));
+        }
+        if (d.release === sample.release) assert.deepEqual(d, sample);
+        prior = d;
+      }
+      history = next;
+    }
+    assert.ok(seen.has(sample.release));
+  });
+
+  await t.test('Pinned keyset pages and spatial intersections from a live regional bin', async () => {
+    const current = await page(url(observations, { dataset: sample.id, limit: 3 }));
+    const first = await page(url(observations, { ...pin, limit: 1 }));
+    assert.ok(first.next);
+    for (const [key, value] of Object.entries(pin)) assert.equal(first.next.searchParams.get(key), value);
+    const second = await page(url(first.next, { limit: 2 }));
+    const rows = [...first.data, ...second.data];
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows, current.data);
+    assert.equal(Boolean(second.next), sample.count > 3);
+    for (const [i, row] of rows.entries()) {
+      assert.match(row.id, slug);
+      if (i) assert.ok(rows[i - 1].id < row.id);
+      assert.equal(row.dataset, sample.id);
+      assert.equal(row.release, sample.release);
+      bounds(row.bbox);
+      assert.deepEqual(Object.keys(row.properties).sort(), Object.keys(sample.fields).sort());
+    }
+    const [w, s, e, n] = rows[0].bbox;
+    const box = [w, s, e, n].join(',');
+    const near = `${(w + e) / 2},${(s + n) / 2}`;
+    await failure(url(first.next, { bbox: box }));
+    const area = await page(url(observations, { bbox: box, limit: 3 }));
+    assert.ok(area.data.length);
+    for (const { bbox: [west, south, east, north] } of area.data) {
+      assert.ok(west <= e && south <= n && east >= w && north >= s);
+    }
+    const nearby = await page(url(observations, { ...pin, near, limit: 3 }));
+    const explicit = await page(url(observations, { ...pin, near, radius_km: 50, limit: 3 }));
+    assert.deepEqual(nearby.data, explicit.data);
+    assert.deepEqual(nearby.data[0], rows[0]);
+    const distant = await page(url(observations, { ...pin, near: `0,${s > -80 ? -90 : 90}`, radius_km: 1, limit: 1 }));
+    assert.notEqual(distant.data[0]?.id, rows[0].id);
+  });
+
+  await t.test('Small radius searches respect the straight latitude edges of a regional cell', async () => {
+    const source = 'global-porphyry-copper';
+    const bins = await page(url(observations, { dataset: source, bbox: '-180,35,-100,62', limit: 50 }));
+    const bin = bins.data.find(({bbox: [w, , e]}) => e - w >= 4);
+    assert.ok(bin, 'Expected a wide cell from the porphyry compilation');
+    const [w, s, e, n] = bin.bbox;
+    for (const [lat, inside] of [[s + 0.001, true], [n + 0.001, false]]) {
+      const result = await page(url(observations, {
+        dataset: source, near: `${(w + e) / 2},${lat}`, radius_km: 0.01,
+      }));
+      assert.equal(result.data.some(row => row.id === bin.id), inside);
+    }
+  });
+
+  await t.test('EMAG2 returns regional evidence across the antimeridian', async () => {
+    const global = indexed.find(d => d.id === 'emag2');
+    assert.ok(global, 'Missing global EMAG2 release');
+    const wrapped = await page(url(observations, { dataset: global.id, bbox: '177,-40,-177,0', limit: 3 }));
+    assert.ok(wrapped.data.length, 'No EMAG2 observations in the wrapped Pacific query');
+    for (const row of wrapped.data) {
+      assert.equal(row.dataset, global.id);
+      assert.equal(row.release, global.release);
+      bounds(row.bbox);
+      const [west, south, east, north] = row.bbox;
+      assert.ok((west <= -177 || east >= 177) && south <= 0 && north >= -40);
+    }
+  });
+
+  await t.test('Public objects match manifest sizes; bounded reads validate Parquet header and footer', async t => {
+    await preflight(sample.download, 'Range');
+    let digests = 0;
+    let etag;
+    for (const d of indexed) {
+      const { headers } = await request(d.download, 200, 'HEAD');
+      assert.equal(headers.get('content-length'), String(d.bytes), d.id);
+      assert.match(headers.get('content-type'), /^application\/vnd\.apache\.parquet\b/i);
+      assert.equal(headers.get('accept-ranges'), 'bytes');
+      assert.match(headers.get('access-control-expose-headers'), /\bContent-Range\b|\*/i);
+      assert.match(headers.get('etag'), /^"[^"]+"$/);
+      if (d.id === sample.id) etag = headers.get('etag');
+      const digest = headers.get('repr-digest');
+      if (digest !== null) {
+        const encoded = /(?:^|,\s*)sha-256=:([a-zA-Z0-9+/]+=*):/.exec(digest);
+        assert.ok(encoded, `Missing SHA-256 in Repr-Digest for ${d.id}`);
+        assert.equal(Buffer.from(encoded[1], 'base64').toString('hex'), d.sha256, d.id);
+        digests++;
+      }
+    }
+    await request(sample.download, 304, 'HEAD', { 'If-None-Match': etag });
+    await request(sample.download, 412, 'HEAD', { 'If-Match': '"wrong-version"' });
+    const size = sample.bytes;
+    async function range(spec, start, end) {
+      const response = await request(sample.download, 206, 'GET', { Range: `bytes=${spec}`, 'Accept-Encoding': 'identity' });
+      assert.equal(response.headers.get('content-range'), `bytes ${start}-${end}/${size}`);
+      assert.equal(response.headers.get('content-length'), String(end - start + 1));
+      assert.equal(response.headers.get('etag'), etag);
+      return Buffer.from(await response.arrayBuffer());
+    }
+    assert.equal((await range('0-3', 0, 3)).toString(), 'PAR1');
+    const footer = await range('-8', size - 8, size - 1);
+    assert.equal(footer.toString('ascii', 4), 'PAR1');
+    assert.ok(footer.readUInt32LE() > 0 && footer.readUInt32LE() <= size - 12);
+    const invalid = await request(sample.download, 416, 'GET', { Range: `bytes=${size}-` });
+    assert.equal(invalid.headers.get('content-range'), `bytes */${size}`);
+    assert.equal((await invalid.json()).error.code, 'range_not_satisfiable');
+    t.diagnostic(`${indexed.length} object sizes and ${digests} HTTP SHA-256 digests matched; read only 12 object bytes, no full-file hash`);
+    t.diagnostic(`${sample.id} ${sample.release}: ${sample.count} records; manifest SHA-256 ${sample.sha256}`);
+  });
+});

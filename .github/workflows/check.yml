@@ -1,0 +1,24 @@
+name: Check Survey 28 Data
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '13 13 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund && npm run check
+      - run: python -m compileall -q ingest test
+      - run: npm test
