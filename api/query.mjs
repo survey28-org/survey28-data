@@ -173,8 +173,22 @@ export function parseQuery(url) {
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {
-    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'reference', 'through', 'limit', 'cursor']);
-    return list('observations', observations(params), params);
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'reference', 'through',
+      'limit', 'cursor', 'format', 'download']);
+    if (params.format !== undefined && params.format !== 'geojson') invalid('Use format=geojson or omit format for JSON.');
+    if (params.format && !params.dataset) invalid('GeoJSON requires one dataset.');
+    const filters = observations(params);
+    if (params.format) filters.format = params.format;
+    if (params.download !== undefined) {
+      if (!params.format || !['true', 'false'].includes(params.download)) {
+        invalid('download must be true or false and requires format=geojson.');
+      }
+      if (params.download === 'true') {
+        if (params.limit !== undefined || params.cursor !== undefined) invalid('Omit limit and cursor for a complete download.');
+        return { kind: 'observations', filters, limit: 1000, download: true };
+      }
+    }
+    return list('observations', filters, params);
   }
   const match = /^\/v1\/datasets\/([^/]+)(\/releases)?$/.exec(url.pathname);
   if (!match) notFound('Unknown endpoint. See /v1 for available endpoints.');
@@ -236,7 +250,66 @@ function comparisonResult(url, filters, data) {
   return { bbox, pinned: url.href, signals, overlaps: overlaps(bbox, signals) };
 }
 
-export function page(url, { kind, limit, filters, after }, data) {
+function nextPage(url, kind, filters, limit, data) {
+  if (data.length <= limit) return null;
+  data.pop();
+  const last = data.at(-1);
+  const keys = kind === 'observations' ? [last.dataset, last.id]
+    : kind === 'releases' ? [last.release] : [last.id];
+  url.searchParams.set('cursor', cursor(kind, filters, keys));
+  return url.href;
+}
+
+function feature(row, metadata) {
+  const { dataset, release, id, bbox } = row;
+  const [w, s, e, n] = bbox;
+  const properties = {
+    s28_dataset: dataset, s28_release: release, s28_id: id,
+    s28_metadata: metadata, s28_references: JSON.stringify(row.references),
+  };
+  // Keep the provenance when a GIS drops collection-level foreign members.
+  // Escape the whole prefix, not just today's reserved names, to avoid collisions.
+  for (const key in row.properties) {
+    const value = row.properties[key];
+    properties[key.startsWith('s28_') ? `s28_${key}` : key] =
+      value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
+  }
+  return {
+    type: 'Feature', id: `${dataset}@${release}:${id}`, bbox,
+    geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] },
+    properties,
+  };
+}
+
+function featureCollection(url, { filters, limit, download }, data) {
+  const [first] = data;
+  if (!first) notFound('Dataset or release not found.');
+  if (first.count === 0) invalid('GeoJSON requires an indexed release. Choose a dataset with indexed=true.');
+  if (first.id === null) data.pop(); // The unmatched side of the release join.
+  if (download && data.length > limit) {
+    invalid(`Over ${limit} features. Narrow your filters, omit download to page, or use the full GeoParquet file.`);
+  }
+
+  const { dataset, release } = first;
+  url.searchParams.set('release', release);
+  if (!download) url.searchParams.set('limit', limit);
+  const pinned = url.href;
+  const metadata = `${url.origin}/v1/datasets/${dataset}?release=${release}`;
+  const next = nextPage(url, 'observations', { ...filters, release }, limit, data);
+  const links = [
+    { rel: 'self', href: pinned, type: 'application/geo+json' },
+    { rel: 'describedby', href: metadata, type: 'application/json' },
+  ];
+  if (next) links.push({ rel: 'next', href: next, type: 'application/geo+json' });
+  return {
+    type: 'FeatureCollection', dataset, release, pinned, metadata, links, next,
+    numberReturned: data.length, features: data.map(row => feature(row, metadata)),
+  };
+}
+
+export function page(url, query, data) {
+  const { kind, limit, filters, after } = query;
+  if (filters.format === 'geojson') return featureCollection(url, query, data);
   if (kind === 'facets') return data[0];
   if (kind === 'compare') return comparisonResult(url, filters, data);
   if (kind === 'timeline') {
@@ -250,11 +323,5 @@ export function page(url, { kind, limit, filters, after }, data) {
     if (!data.length) notFound('Dataset or release not found.');
     if (kind === 'dataset') return data[0];
   }
-  if (data.length <= limit) return { data, next: null };
-  data.pop();
-  const last = data.at(-1);
-  const keys = kind === 'observations' ? [last.dataset, last.id]
-    : kind === 'releases' ? [last.release] : [last.id];
-  url.searchParams.set('cursor', cursor(kind, filters, keys));
-  return { data, next: url.href };
+  return { data, next: nextPage(url, kind, filters, limit, data) };
 }

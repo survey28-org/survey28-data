@@ -42,14 +42,27 @@ export async function assign(sql) {
     await sql`update research.control set dispatch_errors=3`;
     return [];
   }
-  const jobs = await sql`with batch as (
-      select c.id,c.release from research.jobs j join research.current c on (c.id,c.release)=(j.dataset,j.release)
+  // Reserve one seat for each discipline. A long series of similar surveys
+  // must not crowd out a smaller country's measurements or the assay queue.
+  const jobs = await sql`with candidates as (
+      select c.id,c.release,j.priority,j.checked,
+        case when c.topic in ('Geochemistry','Environmental chemistry') then 'chemistry'
+          else 'coverage' end as track,
+        case when c.title ~* '\\m(africa|greenland|brazil|peru|chile|argentina|colombia|andes|salvador|kazakhstan|mongolia|sweden|finland|norway|yukon|nunavut|northwest territories|qu.bec|labrador|manitoba|saskatchewan)\\M' then 0
+          when c.region not in ('United States','Canada','Australia') then 1 else 2 end as gap
+      from research.jobs j join research.current c on (c.id,c.release)=(j.dataset,j.release)
       where j.verdict='candidate' and j.failures=0 and j.lease is null and j.due>now()
         and j.received is null and j.attempts<2 and (j.sent is null or j.sent<=now()-interval '6 hours')
-      order by j.priority,j.checked,j.dataset limit 2 for update of j skip locked
+        and c.source not like 'https://catalogue.data.wa.gov.au/%'
+        and c.publisher not ilike '%British Columbia%' and c.license not like '%British Columbia%'
+    ), ranked as (
+      select *,row_number() over (partition by track order by gap,priority,checked,id) as seat from candidates
+    ), batch as (
+      select b.* from ranked b join research.jobs j on (j.dataset,j.release)=(b.id,b.release)
+      order by b.seat,b.priority,b.id limit 2 for update of j skip locked
     ) update research.jobs j set attempts=attempts+1,token=gen_random_uuid(),sent=now()
       from batch b where (j.dataset,j.release)=(b.id,b.release)
-      returning b.id,b.release,j.token`;
+      returning b.id,b.release,j.token,b.track`;
   if (jobs.length) await sql`update research.control set next_dispatch=now()+interval '6 hours',
     last_dispatch=now(),dispatch_errors=${control.misses}`;
   return jobs;

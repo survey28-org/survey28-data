@@ -3,6 +3,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from math import floor
 from pathlib import Path
 from statistics import median
@@ -82,14 +83,21 @@ def _year(end):
 
 
 def build(work: Path):
+    terms = requests.get(_TERMS, timeout=(8, 30), allow_redirects=False,
+                         headers={'User-Agent': 'Survey28/1.0 (+https://survey28.org)'})
+    if terms.status_code != 200 or terms.url != _TERMS:
+        raise ValueError('Could not confirm current USGS data terms')
+    yield from monthly(terms.text)
+
+
+def monthly(terms):
+    # The publisher also serves the statement as an escaped HTML fragment.
+    statement = 'USGS-authored or produced data and information are considered to be in the U.S. Public Domain'
+    if statement not in catalog._plain(unescape(terms)):
+        raise ValueError('Review current USGS data terms')
     # Exclude the current month and the preceding month to allow review.
     last = datetime.now(timezone.utc).date().replace(day=1) - timedelta(days=1)
     end = last.replace(day=1) - timedelta(days=1)
-    terms = requests.get(_TERMS, timeout=(8, 30), headers={'User-Agent': 'Survey28/1.0 (+https://survey28.org)'})
-    terms.raise_for_status()
-    statement = 'USGS-authored or produced data and information are considered to be in the U.S. Public Domain'
-    if terms.url != _TERMS or statement not in catalog._plain(terms.text):
-        raise ValueError('Review current USGS data terms')
     windows = [end.replace(year=y, month=12, day=31) for y in range(_START, end.year)] + [end]
     with ThreadPoolExecutor(max_workers=2) as pool:
         rows = [row for year in pool.map(_year, windows) for row in year]

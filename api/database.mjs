@@ -81,9 +81,13 @@ function datasets(sql, { filters, after, limit }) {
     order by d.id limit ${limit + 1}`;
 }
 
-function dataset(sql, { filters: { dataset, release } }) {
-  return sql`select ${metadata(sql)} from releases r
-    where r.dataset = ${dataset} and r.release = ${release ?? sql`(select release from datasets where id = ${dataset})`}`;
+function selectedRelease(sql, { dataset, release }) {
+  return sql`r.dataset = ${dataset}
+    and r.release = ${release ?? sql`(select release from datasets where id = ${dataset})`}`;
+}
+
+function dataset(sql, { filters }) {
+  return sql`select ${metadata(sql)} from releases r where ${selectedRelease(sql, filters)}`;
 }
 
 function releases(sql, { filters: { dataset }, after, limit }) {
@@ -134,25 +138,40 @@ function nearby(sql, [lon, lat], radius) {
 
 function observations(sql, { filters, after, limit }) {
   const { dataset, release, bbox, near, radius, symbol } = filters;
-  return sql`select o.dataset, o.release, o.id,
-      json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties,
-      to_json(evidence_keys(o.dataset, o.properties)) as "references"
+  const columns = sql`o.id, json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties,
+    to_json(evidence_keys(o.dataset, o.properties)) as "references"`;
+  const matches = sql`
+    ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
+    ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
+    ${evidence(sql, filters)}
+    ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
+    ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
+      : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}`;
+
+  // Resolve the pointer and the page in one snapshot. The outer row retains
+  // the actual release even if no cells match the filters.
+  if (filters.format === 'geojson') {
+    return sql`select r.dataset, r.release, r.count, cells.*
+      from releases r left join lateral (
+        select ${columns} from observations o
+        where (o.dataset, o.release) = (r.dataset, r.release) ${matches}
+        order by o.id limit ${limit + 1}
+      ) cells on true
+      where ${selectedRelease(sql, filters)}
+      order by cells.id`;
+  }
+  return sql`select o.dataset, o.release, ${columns}
     from observations o
     ${release ? sql`` : sql`join datasets d on (d.id, d.release) = (o.dataset, o.release)`}
     where true
       ${dataset ? sql`and o.dataset = ${dataset}` : sql``}
       ${release ? sql`and o.release = ${release}` : sql``}
-      ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
-      ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
-      ${evidence(sql, filters)}
-      ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
-      ${!after ? sql`` : dataset ? sql`and o.id > ${after[1]}`
-        : sql`and (o.dataset, o.id) > (${after[0]}, ${after[1]})`}
+      ${matches}
     order by o.dataset, o.id limit ${limit + 1}`;
 }
 
 function timeline(sql, { filters }) {
-  const { dataset, release, bbox } = filters;
+  const { bbox } = filters;
   return sql`select r.dataset, r.release,
       case when r.fields ? 'available_year' and r.fields ? 'reports' then coalesce((
         select json_agg(by_year order by year) from (
@@ -165,8 +184,7 @@ function timeline(sql, { filters }) {
           group by 1
         ) by_year
       ), '[]'::json) end as years
-    from releases r where r.dataset = ${dataset}
-      and r.release = ${release ?? sql`(select release from datasets where id = ${dataset})`}`;
+    from releases r where ${selectedRelease(sql, filters)}`;
 }
 
 function compare(sql, { filters: { signals, bbox, symbol } }) {

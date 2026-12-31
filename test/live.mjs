@@ -70,6 +70,67 @@ async function page(target) {
   return { data, next: link };
 }
 
+async function geojson(target) {
+  const response = await request(target);
+  assert.match(response.headers.get('content-type'), /^application\/geo\+json\b/i);
+  assert.match(response.headers.get('access-control-expose-headers'), /\bLink\b/i);
+  const result = await response.json();
+  const { dataset, release, pinned, metadata, next, links, features } = result;
+  assert.equal(result.type, 'FeatureCollection');
+  assert.equal(dataset, target.searchParams.get('dataset'));
+  assert.match(release, /^[0-9a-f]{16}$/);
+  if (target.searchParams.has('release')) assert.equal(release, target.searchParams.get('release'));
+  assert.equal(metadata, `${API}${datasets}/${dataset}?release=${release}`);
+  const self = apiLink(pinned);
+  assert.equal(self.pathname, observations);
+  assert.equal(self.searchParams.get('release'), release);
+  for (const [key, value] of target.searchParams) assert.equal(self.searchParams.get(key), value);
+  const download = target.searchParams.get('download') === 'true';
+  const limit = download ? 1000 : Number(target.searchParams.get('limit') ?? 50);
+  assert.ok(Array.isArray(features) && features.length <= limit);
+  assert.equal(result.numberReturned, features.length);
+  const expected = [
+    { rel: 'self', href: pinned, type: 'application/geo+json' },
+    { rel: 'describedby', href: metadata, type: 'application/json' },
+  ];
+  if (next !== null) {
+    assert.ok(!download && features.length === limit);
+    const link = apiLink(next);
+    assert.ok(link.searchParams.get('cursor'));
+    assert.notEqual(link.searchParams.get('cursor'), self.searchParams.get('cursor'));
+    self.searchParams.set('cursor', link.searchParams.get('cursor'));
+    assert.equal(link.href, self.href);
+    expected.push({ rel: 'next', href: next, type: 'application/geo+json' });
+  }
+  assert.deepEqual(links, expected);
+  const header = response.headers.get('link');
+  for (const { rel, href } of expected) assert.ok(header.includes(`<${href}>; rel="${rel}"`));
+  assert.equal(header.includes('rel="next"'), next !== null);
+  if (download) assert.equal(response.headers.get('content-disposition'),
+    `attachment; filename="${dataset}-${release}.geojson"`);
+  for (const key of ['bbox', 'near', 'reference']) {
+    if (target.searchParams.has(key)) assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  return result;
+}
+
+function regionalFeature(feature, row) {
+  const { dataset, release, id, bbox, properties, references } = row;
+  assert.equal(feature.type, 'Feature');
+  assert.equal(feature.id, `${dataset}@${release}:${id}`);
+  assert.deepEqual(feature.bbox, bbox);
+  const [w, s, e, n] = bbox;
+  assert.deepEqual(feature.geometry, {
+    type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]],
+  });
+  const { s28_dataset, s28_release, s28_id, s28_metadata, s28_references, ...fields } = feature.properties;
+  assert.deepEqual([s28_dataset, s28_release, s28_id], [dataset, release, id]);
+  assert.equal(s28_metadata, `${API}${datasets}/${dataset}?release=${release}`);
+  assert.deepEqual(JSON.parse(s28_references), references);
+  assert.ok(Object.values(fields).every(value => value === null || typeof value !== 'object'));
+  assert.deepEqual(fields, properties);
+}
+
 function bounds(box) {
   assert.ok(Array.isArray(box) && box.length === 4 && box.every(Number.isFinite));
   const [w, s, e, n] = box;
@@ -130,6 +191,71 @@ test('Public contract, browser access and structured client errors', async () =>
   ]) await failure(url(`${observations}?${query}`));
 });
 
+test('GeoJSON pins the release before paging and preserves the native regional records', async () => {
+  const target = url(observations, { dataset: 'nt-drilling', format: 'geojson', limit: 1 });
+  await preflight(target);
+  const first = await geojson(target);
+  assert.ok(first.next);
+  const pinned = apiLink(first.pinned);
+  assert.deepEqual(await geojson(pinned), first);
+  const head = await request(pinned, 200, 'HEAD');
+  assert.match(head.headers.get('content-type'), /^application\/geo\+json\b/i);
+  assert.ok(head.headers.get('link').includes(`<${first.next}>; rel="next"`));
+  assert.equal(head.body, null);
+  const next = apiLink(first.next);
+  const second = await geojson(url(next, { limit: 2 }));
+  assert.deepEqual(await geojson(apiLink(second.pinned)), second);
+  const plain = url(observations, { dataset: first.dataset, release: first.release, limit: 3 });
+  const { data } = await page(plain);
+  const features = [...first.features, ...second.features];
+  assert.equal(features.length, 3);
+  for (const [i, feature] of features.entries()) regionalFeature(feature, data[i]);
+
+  const jsonNext = (await page(url(plain, { limit: 1 }))).next;
+  await failure(url(jsonNext, { format: 'geojson' }));
+  for (const key of ['format', 'release']) {
+    const changed = new URL(next);
+    changed.searchParams.delete(key);
+    await failure(changed);
+  }
+  for (const override of [{ release: '0000000000000000' }, { symbol: 'Cu' }, { download: true }]) {
+    await failure(url(next, override));
+  }
+
+  const empty = await geojson(url(observations, { dataset: first.dataset, format: 'geojson', bbox: '0,0,1,1' }));
+  assert.deepEqual(empty.features, []);
+  assert.equal(empty.next, null);
+  assert.deepEqual(await geojson(apiLink(empty.pinned)), empty);
+  const meta = await json(apiLink(empty.metadata));
+  assert.equal(meta.release, empty.release);
+  dataset(meta, true);
+});
+
+test('GeoJSON downloads include every matching cell or return an actionable error', async () => {
+  const scope = { dataset: 'us-soil-geochemistry', release: '37106c572f7cbd44', symbol: 'Cu' };
+  const args = { ...scope, bbox: '-123.9,38.1,-122.1,39.9' };
+  const { data, next } = await page(url(observations, args));
+  assert.equal(next, null);
+  assert.equal(data.length, 1);
+  const file = { format: 'geojson', download: true };
+  const selection = await geojson(url(observations, { ...args, ...file }));
+  assert.equal(selection.features.length, data.length);
+  regionalFeature(selection.features[0], data[0]);
+  const near = await geojson(url(observations, { ...scope, ...file, near: '-123,39', radius_km: 1 }));
+  assert.deepEqual(near.features, selection.features);
+  const excess = await json(url(observations, { dataset: 'emag2', release: '24ff4c5a93f32c65', ...file }), 400);
+  assert.equal(excess.error.code, 'invalid_request');
+  assert.match(excess.error.message, /GeoParquet/);
+  for (const query of [
+    'format=geojson&bbox=-10,-10,10,10', 'format=geojson&reference=sigeom:GM%2062155',
+    'dataset=nt-drilling&format=csv', 'dataset=nt-drilling&format=geojson&format=geojson',
+    'dataset=nt-drilling&download=true', 'dataset=nt-drilling&format=geojson&download=yes',
+    'dataset=nt-drilling&format=geojson&download=true&limit=1', 'dataset=nt-drilling&format=geojson&limit=201',
+  ]) await failure(url(`${observations}?${query}`));
+  await failure(url(observations, { dataset: 'survey28-nonexistent-dataset', ...file }), 404, 'not_found');
+  await failure(url(observations, { ...scope, ...file, release: '0000000000000000' }), 404, 'not_found');
+});
+
 test('Follow exact archive citations across releases without inferring dates or sites', async () => {
   const reference = 'sigeom:GM 62155';
   const dataset = 'ckan-6cc7468b-c687-4eca-a3ae-cdd1e63d90b4';
@@ -141,6 +267,10 @@ test('Follow exact archive citations across releases without inferring dates or 
   assert.equal(first.data[0].properties.symbol, 'Cu');
   const second = await page(first.next);
   assert.equal(second.data[0].properties.reports, 'GM 62155');
+  const mapped = await geojson(url(observations, { ...assays, format: 'geojson', limit: 1 }));
+  regionalFeature(mapped.features[0], first.data[0]);
+  regionalFeature((await geojson(apiLink(mapped.next))).features[0], second.data[0]);
+  await failure(url(mapped.next, { reference: 'sigeom:GM 62156' }));
   assert.notEqual(first.data[0].id, second.data[0].id);
   await failure(url(first.next, { reference: 'sigeom:GM 62156' }));
   for (const override of [
@@ -158,6 +288,9 @@ test('Follow exact archive citations across releases without inferring dates or 
   const [year] = records.data;
   assert.equal(year.dataset, archive);
   assert.equal(year.properties.available_year, 2006);
+  const annual = { dataset: archive, release: year.release, format: 'geojson', reference };
+  regionalFeature((await geojson(url(observations, { ...annual, through: 2006 }))).features[0], year);
+  assert.deepEqual((await geojson(url(observations, { ...annual, through: 2005 }))).features, []);
   assert.ok(year.references.includes(reference));
   assert.equal(year.references.length, year.properties.reports);
   assert.equal(new Set(year.references).size, year.properties.reports);
@@ -435,6 +568,7 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
     for (const d of pointers.data) dataset(d, false);
     const empty = await page(url(observations, { dataset: pointers.data[0].id, limit: 1 }));
     assert.deepEqual(empty, { data: [], next: null });
+    await failure(url(observations, { dataset: pointers.data[0].id, release: pointers.data[0].release, format: 'geojson' }));
 
     for (const [key, value] of [['topic', sample.topic], ['region', sample.region], ['q', sample.title.slice(0, 12).trim()], ['q', '%']]) {
       const needle = value.toLowerCase();
@@ -554,6 +688,13 @@ test('Current catalog, versioned regional evidence and GeoParquet delivery', asy
   await t.test('EMAG2 returns regional evidence across the antimeridian', async () => {
     const global = indexed.find(d => d.id === 'emag2');
     assert.ok(global, 'Missing global EMAG2 release');
+    const scope = { dataset: global.id, release: global.release, bbox: '179.5,-39.9,-179.5,-39.1' };
+    const pacific = await geojson(url(observations, { ...scope, format: 'geojson', download: true }));
+    const cells = await page(url(observations, scope));
+    assert.equal(cells.next, null);
+    assert.equal(pacific.features.length, cells.data.length);
+    assert.ok(cells.data.some(row => row.bbox[0] === -180) && cells.data.some(row => row.bbox[2] === 180));
+    for (const [i, row] of cells.data.entries()) regionalFeature(pacific.features[i], row);
     const wrapped = await page(url(observations, { dataset: global.id, bbox: '177,-40,-177,0', limit: 3 }));
     assert.ok(wrapped.data.length, 'No EMAG2 observations in the wrapped Pacific query');
     for (const row of wrapped.data) {

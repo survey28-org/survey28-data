@@ -44,7 +44,7 @@ async function analyse(packet) {
   }
 }
 
-async function review({ id, release, token }) {
+async function review({ id, release, token, track }) {
   if (!/^(ckan|doi)-[a-z0-9-]+$/.test(id) || !/^[a-f0-9]{16}$/.test(release)) throw new Error('Invalid citation');
   const response = await request(`https://api.survey28.org/v1/datasets/${id}`);
   if (!response.ok) throw new Error(`Catalog HTTP ${response.status}`);
@@ -56,10 +56,10 @@ async function review({ id, release, token }) {
   const evidence = await inspect(record, get);
   const { title, description, publisher, region, published, license } = record;
   const result = evidence.decision === 'candidate'
-    ? await analyse({ title, description, publisher, region, published, license, evidence })
+    ? await analyse({ track, title, description, publisher, region, published, license, evidence })
     : { decision: 'hold', note: `Current publisher metadata failed the eligibility check: ${evidence.reason}.` };
   await post('report', token, result);
-  console.log(new Date().toISOString(), id, release, result.decision);
+  console.log(new Date().toISOString(), track, id, release, result.decision);
 }
 
 const key = readFileSync(new URL('../claim.key', import.meta.url), 'utf8').trim();

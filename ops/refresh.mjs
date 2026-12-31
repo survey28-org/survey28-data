@@ -1,5 +1,5 @@
 // Execute only reviewed adapters. This machine transfers code and a short-lived
-// job configuration; all publisher requests and data processing happen on Colab.
+// job configuration; source files and data processing stay on Colab.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
@@ -22,13 +22,14 @@ if (!sources.length || (staged && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(values.ses
 }
 const scheduled = values.automatic !== undefined
 const root = join(homedir(), 'Library/Application Support/Survey28/Ingestion')
-const source = sources[0][0]
-if (scheduled && (process.cwd() !== join(root, 'app') || staged || sources.length !== 1 ||
-    !/^s28-[0-9a-f]{12}$/.test(values.automatic) ||
-    !['seismicity', 'catalog', ...Object.keys(JSON.parse(readFileSync('ops/approved.json')))].includes(source))) {
-  throw new Error('Unexpected scheduled request')
+const names = sources.map(([name]) => name)
+if (scheduled) {
+  const allowed = new Set(['seismicity', 'catalog', ...Object.keys(JSON.parse(readFileSync('ops/approved.json')))])
+  if (process.cwd() !== join(root, 'app') || staged || names.length > 4 ||
+      !/^s28-[0-9a-f]{12}$/.test(values.automatic) || names.some(name => !allowed.has(name))) {
+    throw new Error('Unexpected scheduled request')
+  }
 }
-const receipt = join(root, source + '.json')
 const runId = values.automatic ?? 's28-' + randomBytes(6).toString('hex')
 const session = values.session ?? runId
 const temp = mkdtempSync(join(tmpdir(), 'survey28-'))
@@ -61,7 +62,7 @@ function authorize() {
     `GRANT SELECT, INSERT ON releases, observations, datasets TO ${name};
      GRANT UPDATE(adapter, release, refreshed) ON datasets TO ${name};` +
     (scheduled ? `GRANT USAGE ON SCHEMA research TO ${name}; GRANT SELECT(enabled) ON research.control TO ${name};` : '') +
-    (scheduled && !['catalog', 'seismicity'].includes(source)
+    (scheduled && names.some(name => !['catalog', 'seismicity'].includes(name))
       ? `GRANT SELECT(dataset,release,verdict,failures,lease,due,sent,result) ON research.jobs TO ${name};` : ''))
   const token = randomBytes(32).toString('hex')
   const secrets = file('upload.json', { TOKEN: token, EXPIRES: String(Date.now() + (scheduled ? 1800000 : 7200000)) })
@@ -117,7 +118,60 @@ if (values.publish && process.platform === 'darwin') {
   execFileSync('/usr/bin/shlock', ['-p', String(process.pid), '-f', lock])
   process.on('exit', () => rmSync(lock, { force: true }))
 }
-let publish = values.publish
+// One clean CPU per batch. Never make a credential available before every
+// acquisition process has exited. One source's rejection is not a batch veto.
+function prepare(source) {
+  if (existsSync(join(root, 'STOP'))) throw new Error('Scheduled intake stopped')
+  const receipt = join(root, source + '.json')
+  if (!values.publish) {
+    colab('upload', [receipt, `/content/${source}.json`])
+    return true
+  }
+  if (source === 'seismicity') {
+    // Only this public policy page is checked from the director. The remote
+    // adapter still requires the exact affirmative statement on every build.
+    const terms = join(temp, 'usgs-terms.html')
+    const status = execFileSync('/usr/bin/curl', ['-qfsS', '--max-time', '35', '--max-filesize', '1048576',
+      '-A', 'Survey28/1.0 (+https://survey28.org)', '-o', terms, '-w', '%{http_code}',
+      'https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits'], { encoding: 'utf8' })
+    if (status !== '200') throw new Error('USGS terms unavailable')
+    colab('upload', [terms, '/content/usgs-terms.html'])
+  }
+  execute(`from pathlib import Path
+try:
+    run_module('ingest.intake', '${source}')
+except subprocess.CalledProcessError:
+    Path('${source}.json').write_text('null')`)
+  const path = join(temp, source + '.json')
+  colab('download', [`/content/${source}.json`, path])
+  const rows = JSON.parse(readFileSync(path))
+  if (!Array.isArray(rows) || rows.length > 40 || rows.some(d =>
+    !/^[a-z0-9-]{1,96}$/.test(d.id) || !/^[0-9a-f]{16}$/.test(d.release) ||
+    !Number.isSafeInteger(d.count) || d.count < 0)) throw new Error('Invalid scheduled receipt')
+  writeFileSync(receipt + '.tmp', JSON.stringify(rows), { mode: 0o600 })
+  renameSync(receipt + '.tmp', receipt)
+  if (!rows.length) markVerified(source)
+  return rows.length > 0
+}
+
+function markVerified(source) {
+  renameSync(join(root, source + '.json'), join(root, source + '.verified'))
+}
+
+function attempt(source, action) {
+  try {
+    return action(source)
+  } catch (error) {
+    // With an ambiguous remote process state, tear down the entire runtime.
+    if (error.signal || error.code === 'ETIMEDOUT' ||
+        (action === prepare && error.cmd?.startsWith('uvx '))) throw error
+    console.error(source, 'failed during', action.name, error.status ?? error.name)
+    process.exitCode = 1
+    return false
+  }
+}
+
+let ready = names
 let allocating = false
 let active = false
 let uploading = false
@@ -142,23 +196,11 @@ zipfile.ZipFile('code.zip').extractall()
 run_module('pip', 'install', '-q', '-r', 'requirements.txt')`)
     if (!scheduled) {
       for (const [name] of sources) execute(`run_module('ingest.release', '${name}', 'work/${name}')`)
-    } else if (publish) {
-      execute(`run_module('ingest.intake', '${source}')`)
-      const path = join(temp, 'receipt.json')
-      colab('download', ['/content/receipt.json', path])
-      const rows = JSON.parse(readFileSync(path))
-      if (!Array.isArray(rows) || rows.length > 40 || rows.some(d =>
-        !/^[a-z0-9-]{1,96}$/.test(d.id) || !/^[0-9a-f]{16}$/.test(d.release) || !Number.isSafeInteger(d.count))) {
-        throw new Error('Invalid scheduled receipt')
-      }
-      writeFileSync(receipt + '.tmp', JSON.stringify(rows), { mode: 0o600 })
-      renameSync(receipt + '.tmp', receipt)
-      publish = rows.length > 0
     } else {
-      colab('upload', [receipt, '/content/receipt.json'])
+      ready = names.filter(source => attempt(source, prepare))
     }
   }
-  if (publish) {
+  if (values.publish && ready.length) {
     authorize()
     execute(`${runner}
 import json, os, time
@@ -180,11 +222,21 @@ def publish_reviewed():
                 or time.monotonic() + 5 > deadline):
             raise RuntimeError(f'Upload deployment not ready: HTTP {response.status_code}')
         time.sleep(5)
-    for source in ${JSON.stringify(sources.map(([name]) => name))}:
-        run_module('ingest.publish', '${staged ? '' : 'work/'}'+source, env=env)
+    for source in ${JSON.stringify(ready)}:
+        try:
+            run_module('ingest.publish', '${staged ? '' : 'work/'}'+source, env=env)
+        except subprocess.CalledProcessError:
+            if not ${scheduled ? 'True' : 'False'}:
+                raise
+            print(source, 'not published', flush=True)
 publish_reviewed()`)
   }
-  if (scheduled && (publish || !values.publish)) execute(`run_module('ingest.intake', 'verify')`)
+  if (scheduled) {
+    for (const name of ready) attempt(name, function verify(source) {
+      execute(`run_module('ingest.intake', '${source}', 'verify')`)
+      markVerified(source)
+    })
+  }
 } catch (error) {
   if (!scheduled || !allocating) throw error
   // No source ran. Report a temporary infrastructure failure, not a failed edition.

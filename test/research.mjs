@@ -39,6 +39,10 @@ test('one scanner per lease and one accepted receipt per current assignment', as
         next_seed=now(),dispatch_errors=0`;
       await sql`update research.jobs set due=now(),sent=null,received=null,token=null,attempts=0,
         failures=0,verdict=null,lease=null`;
+      await sql`update research.jobs j set due=now()+interval '1 day'
+        from research.current c where (j.dataset,j.release)=(c.id,c.release)
+          and (c.source like 'https://catalogue.data.wa.gov.au/%' or c.publisher ilike '%British Columbia%'
+            or c.license like '%British Columbia%')`;
       const batch = await claim(sql);
       assert.ok(batch.length >= 2);
       assert.deepEqual([...(await claim(sql))], []);
@@ -54,7 +58,14 @@ test('one scanner per lease and one accepted receipt per current assignment', as
       const [retry] = await sql`select failures, due > now() as delayed from research.jobs where dataset=${b.id} and release=${b.release}`;
       assert.equal(retry.failures, 1);
       assert.equal(retry.delayed, true);
-      await sql`update research.jobs set verdict='hold' where dataset<>${a.id}`;
+      // Include the real backlog, including higher-priority duplicates, in
+      // the routing check. This transaction never hands jobs to analysts.
+      await sql`update research.jobs set verdict='candidate',due=now()+interval '1 day'`;
+      const tracks = await assign(sql);
+      assert.deepEqual(tracks.map(job => job.track).sort(), ['chemistry', 'coverage']);
+      await sql`update research.jobs set attempts=0,sent=null,token=null,
+        verdict=case when dataset=${a.id} then 'candidate' else 'hold' end`;
+      await sql`update research.control set next_dispatch=now(),last_dispatch=null`;
       const [first] = await assign(sql);
       assert.equal(first.id, a.id);
       assert.deepEqual([...(await assign(sql))], []);

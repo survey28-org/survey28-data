@@ -16,6 +16,8 @@ const discovery = {
     dataset: `${base}/datasets/nt-drilling`,
     releases: `${base}/datasets/nt-drilling/releases`,
     observations: `${base}/observations?dataset=nt-drilling&limit=5`,
+    geojson: `${base}/observations?dataset=nt-drilling&format=geojson&limit=5`,
+    geojsonDownload: `${base}/observations?dataset=nt-drilling&format=geojson&download=true`,
     reference: `${base}/datasets?reference=sigeom:GM%2062155`,
     history: `${base}/observations?dataset=quebec-examine-history&through=1980&limit=3`,
     timeline: `${base}/timeline?dataset=quebec-examine-history&through=1980`,
@@ -28,10 +30,21 @@ const discovery = {
     'through=YYYY includes only records with an explicit available_year no later than YYYY. This dates archive dissemination, not discovery or availability of later interpretations.',
     'Filter observations by dataset, bbox=west,south,east,north or near=longitude,latitude with optional radius_km. Coordinates are WGS84.',
     'Use release with a dataset ID to pin a version. Indexed releases include a GeoParquet download URL and SHA-256 checksum.',
+    'For one indexed dataset, format=geojson returns full regional polygons. Save pinned and follow next until null. Add download=true instead of limit and cursor for a complete selection of up to 1,000 features.',
     'Compare two to four datasets at /v1/compare with bbox and signals=dataset:field,dataset:field. Save pinned for reproduction.',
     'Check each dataset’s source, license, field definitions and methodology before using the data.',
   ],
 };
+
+function geoHeaders({ dataset, release, links, features }, download) {
+  const name = `${dataset}-${release}`;
+  const page = features.length ? `-page-${features[0].properties.s28_id}` : '-empty';
+  return {
+    'Content-Type': 'application/geo+json',
+    'Content-Disposition': download ? `attachment; filename="${name}.geojson"` : `inline; filename="${name}${page}.geojson"`,
+    Link: links.map(({ href, rel, type }) => `<${href}>; rel="${rel}"; type="${type}"`).join(', '),
+  };
+}
 
 async function api(request, url, env, ctx) {
   if (url.pathname === '/' || url.pathname === '/v1' || url.pathname === '/openapi.json') {
@@ -45,7 +58,7 @@ async function api(request, url, env, ctx) {
   // from successful public first-page GETs, never ranges, errors or files.
   const privateRequest = q || bbox || near || reference || request.headers.has('Authorization') ||
     /\bno-store\b/i.test(request.headers.get('Cache-Control'));
-  const cacheable = !privateRequest && request.method === 'GET' && !query.after &&
+  const cacheable = !privateRequest && request.method === 'GET' && !query.after && !query.download &&
     !request.headers.has('Range') && !/\bno-cache\b/i.test(request.headers.get('Cache-Control'));
   const cache = cacheable && globalThis.caches?.default;
   const ttl = release ? 3600 : 60;
@@ -64,7 +77,8 @@ async function api(request, url, env, ctx) {
   const rows = await readRows(env, ctx, query);
   const body = page(url, query, rows);
   const store = !privateRequest && rows.length > 0;
-  const response = json(request, body, store ? policy : 'no-store');
+  const headers = query.filters.format === 'geojson' ? geoHeaders(body, query.download) : undefined;
+  const response = json(request, body, store ? policy : 'no-store', 200, headers);
   if (cache && store) ctx.waitUntil(cache.put(request.url, response.clone()));
   return response;
 }

@@ -39,7 +39,8 @@ def validate(meta):
     if meta['published'] is not None:
         date.fromisoformat(meta['published'])
     for name, field in meta['fields'].items():
-        if (not re.fullmatch('[a-z][a-z0-9_]*', name) or name in (*BOUNDS, 'id', 'geometry', 'bbox') or
+        if (not re.fullmatch('[a-z][a-z0-9_]*', name) or name.startswith('s28_')
+                or name in (*BOUNDS, 'id', 'geometry', 'bbox') or
                 field.keys() != {'description', 'unit'} or not field['description'].strip() or
                 (field['unit'] is not None and not isinstance(field['unit'], str))):
             raise ValueError(f'Invalid field definition: {name}')

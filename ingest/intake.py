@@ -9,7 +9,7 @@ import runpy
 import requests
 
 from ingest import release
-from ingest.sources import catalog
+from ingest.sources import catalog, seismicity
 from ops import watch
 
 
@@ -53,6 +53,7 @@ def prepare(source, pins):
         parents = {row['id']: None for row in records}
     elif source == 'seismicity':
         key = 'usgs-global-seismicity'
+        records = seismicity.monthly(Path('usgs-terms.html').read_text(encoding='utf-8'))
         previous = watch.fetch(watch.SURVEY + key, lookup=True)
         parents = {key: previous['release'] if previous else None}
     else:
@@ -98,10 +99,10 @@ def verify(receipt):
 
 
 if __name__ == '__main__':
-    path = Path('receipt.json')
-    if sys.argv[1] == 'verify':
+    source = sys.argv[1]
+    path = Path(source + '.json')
+    if sys.argv[2:] == ['verify']:
         verify(json.loads(path.read_bytes()))
     else:
-        source = sys.argv[1]
         pins = json.loads(Path('ops/approved.json').read_bytes()).get(source)
         path.write_bytes(release.canonical(prepare(source, pins)))

@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Survey 28 Data",
-    "version": "1.4.0",
-    "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. For bulk analysis use the dataset's `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL; following it preserves the filters and position, not a snapshot."
+    "version": "1.5.0",
+    "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. [Download a GeoJSON layer](https://api.survey28.org/v1/observations?dataset=nt-drilling&format=geojson&download=true) for QGIS or ArcGIS (up to 1,000 matching polygons).\n5. For bulk analysis use the dataset's GeoParquet `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL preserving filters and position. GeoJSON also pins the resolved release in `next`; for ordinary JSON specify `release` yourself to keep a fixed version."
   },
   "servers": [{ "url": "https://api.survey28.org" }],
   "security": [],
@@ -136,6 +136,11 @@
                 "parameters": { "dataset": "$response.body#/id", "release": "$response.body#/release" },
                 "description": "Use when count is positive. Metadata-only releases return an empty page."
               },
+              "PinnedGeoJSON": {
+                "operationId": "listObservations",
+                "parameters": { "dataset": "$response.body#/id", "release": "$response.body#/release", "format": "geojson" },
+                "description": "First page of native regional polygons. Indexed releases only."
+              },
               "GeoParquet": {
                 "operationId": "downloadRelease",
                 "parameters": { "id": "$response.body#/id", "release": "$response.body#/release" },
@@ -266,8 +271,18 @@
         { "$ref": "#/components/parameters/Through" },
         {
           "name": "dataset", "in": "query",
-          "description": "Restrict to one dataset. Required with release, or in the absence of bbox, near, reference and through.",
+          "description": "Restrict to one dataset. Required with release or format=geojson, or in the absence of bbox, near, reference and through.",
           "schema": { "$ref": "#/components/schemas/Id" }, "example": "nt-drilling"
+        },
+        {
+          "name": "format", "in": "query",
+          "description": "Omit for the ordinary JSON page. Use geojson for one indexed dataset. The Accept header alone does not change the format.",
+          "schema": { "type": "string", "const": "geojson" }
+        },
+        {
+          "name": "download", "in": "query",
+          "description": "Only with format=geojson. If true, download the complete filtered selection as one .geojson attachment (up to 1,000 features); omit limit and cursor. Excess matches return 400, never a partial file. Omit or set false for paginated GeoJSON.",
+          "schema": { "type": "boolean" }
         },
         { "$ref": "#/components/parameters/Release" },
         { "$ref": "#/components/parameters/BoundingBox" },
@@ -290,19 +305,38 @@
         "tags": ["Observations"],
         "operationId": "listObservations",
         "summary": "Find regional records by dataset, location, archive year or reference",
-        "description": "Supply dataset, bbox, near, reference or through. Use at most one spatial filter. All filters must match the same observation. Without dataset the search spans current releases. Use release only with dataset. Ordered by dataset then observation ID, both ascending, not by distance. For a reproducible query, obtain the release from the dataset first.\n\n```js\nconst base = 'https://api.survey28.org/v1';\nconst { id, release } = await fetch(`${base}/datasets/nt-drilling`).then(r => r.json());\nconst params = new URLSearchParams({ dataset: id, release, limit: '1' });\nconst { data: [bin] } = await fetch(`${base}/observations?${params}`).then(r => r.json());\nconst [w, s, e, n] = bin.bbox;\nparams.set('near', [(w + e) / 2, (s + n) / 2].join(','));\nparams.set('radius_km', '100');\nparams.set('limit', '5');\nconst nearby = await fetch(`${base}/observations?${params}`).then(r => r.json());\n```",
+        "description": "Supply dataset, bbox, near, reference or through. Use at most one spatial filter. All filters must match the same observation. Without dataset the search spans current releases. Use release only with dataset. Ordered by dataset then observation ID, both ascending, not by distance. For a reproducible JSON query, obtain the release from the dataset first.\n\n```js\nconst base = 'https://api.survey28.org/v1';\nconst { id, release } = await fetch(`${base}/datasets/nt-drilling`).then(r => r.json());\nconst params = new URLSearchParams({ dataset: id, release, limit: '1' });\nconst { data: [bin] } = await fetch(`${base}/observations?${params}`).then(r => r.json());\nconst [w, s, e, n] = bin.bbox;\nparams.set('near', [(w + e) / 2, (s + n) / 2].join(','));\nparams.set('radius_km', '100');\nparams.set('limit', '5');\nconst nearby = await fetch(`${base}/observations?${params}`).then(r => r.json());\n```\n\n### Map one indexed release\n[Read a GeoJSON page](https://api.survey28.org/v1/observations?dataset=us-soil-geochemistry&format=geojson&symbol=Cu&limit=5). Each record retains its complete WGS84 cell, even at the edge of a search. Several records may share a footprint. Save `pinned` for this page and follow `next` verbatim until null. Both include the resolved release, even when omitted initially. Do not transfer cursors between formats. Read `metadata` for original attribution, licence, methodology, field meanings and units.\n\nA GIS may load only the first page. To save the entire selection instead, add `download=true` without limit or cursor. [Save a copper layer](https://api.survey28.org/v1/observations?dataset=us-soil-geochemistry&format=geojson&symbol=Cu&bbox=-124,38,-122,40&download=true), then open the .geojson as a vector layer in QGIS or use JSON To Features (Polygon) in ArcGIS Pro. If more than 1,000 features match, narrow the filters or use the metadata's full GeoParquet `download` URL. The derived regional polygons do not identify individual sites.",
         "responses": {
           "200": {
-            "description": "A page of regional observations. No matching observations, including for metadata-only sources, produces an empty data array and null next.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ObservationPage" } } }
+            "description": "An ordinary JSON page, a GeoJSON page, or the complete filtered GeoJSON attachment. No matches give an empty array and null next. Metadata-only datasets give an empty page in ordinary JSON but are invalid with format=geojson.",
+            "headers": {
+              "Link": { "$ref": "#/components/headers/GeoLinks" },
+              "Content-Disposition": { "$ref": "#/components/headers/GeoDisposition" }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ObservationPage" } },
+              "application/geo+json": { "schema": { "$ref": "#/components/schemas/FeatureCollection" } }
+            }
           },
           "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       },
       "head": {
         "tags": ["Observations"], "operationId": "headObservations", "summary": "Check an observation query",
-        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+        "responses": {
+          "200": {
+            "description": "Equivalent GET is available. No body.",
+            "headers": {
+              "Link": { "$ref": "#/components/headers/GeoLinks" },
+              "Content-Disposition": { "$ref": "#/components/headers/GeoDisposition" }
+            }
+          },
+          "400": { "$ref": "#/components/responses/HeadInvalid" },
+          "404": { "$ref": "#/components/responses/HeadMissing" },
+          "503": { "$ref": "#/components/responses/HeadUnavailable" }
+        }
       },
       "options": {
         "tags": ["Observations"], "operationId": "optionsObservations", "summary": "Preflight a regional search",
@@ -615,6 +649,74 @@
           "properties": { "type": "object", "additionalProperties": true, "description": "Release-specific regional values. Look up meanings and units in the pinned dataset's fields. Do not interpret missing values as zero." }
         }
       },
+      "Position": {
+        "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" },
+        "prefixItems": [{ "$ref": "#/components/schemas/Longitude" }, { "$ref": "#/components/schemas/Latitude" }]
+      },
+      "RegionalFeature": {
+        "type": "object", "required": ["type", "id", "bbox", "geometry", "properties"],
+        "properties": {
+          "type": { "type": "string", "const": "Feature" },
+          "id": {
+            "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,95}@[0-9a-f]{16}:[a-z0-9][a-z0-9-]{0,95}$",
+            "description": "Stable dataset@release:observation identifier. Identical geometry need not mean identical records."
+          },
+          "bbox": { "$ref": "#/components/schemas/Box" },
+          "geometry": {
+            "type": "object", "required": ["type", "coordinates"],
+            "description": "Entire native regional cell. One closed counterclockwise ring starting at the southwest corner, in WGS84 longitude, latitude order. Never clipped to the search area.",
+            "properties": {
+              "type": { "type": "string", "const": "Polygon" },
+              "coordinates": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": { "type": "array", "minItems": 5, "maxItems": 5, "items": { "$ref": "#/components/schemas/Position" } }
+              }
+            }
+          },
+          "properties": {
+            "type": "object", "required": ["s28_dataset", "s28_release", "s28_id", "s28_metadata", "s28_references"],
+            "description": "Scalar attributes. Source fields retain their names and nulls; a source name beginning with s28_ gains a second s28_ prefix. Structured values are JSON text. Use the release's fields dictionary for units, not the attribute name alone.",
+            "properties": {
+              "s28_dataset": { "$ref": "#/components/schemas/Id" },
+              "s28_release": { "$ref": "#/components/schemas/Release" },
+              "s28_id": { "$ref": "#/components/schemas/Id", "description": "Original observation ID within the release." },
+              "s28_metadata": { "$ref": "#/components/schemas/HttpsUrl", "description": "Pinned release metadata, retained if the GIS discards collection links." },
+              "s28_references": {
+                "type": "string", "description": "The observation's references array encoded as JSON text, including [] when empty.",
+                "contentMediaType": "application/json", "contentSchema": { "type": "array", "items": { "$ref": "#/components/schemas/Reference" } }
+              }
+            },
+            "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+          }
+        }
+      },
+      "FeatureCollection": {
+        "type": "object",
+        "description": "RFC 7946 regional cells for one indexed release. GeoJSON pages contain at most 200 features, complete downloads at most 1,000. Unknown datasets or releases return 404. Errors are ordinary JSON.",
+        "required": ["type", "dataset", "release", "pinned", "metadata", "links", "next", "numberReturned", "features"],
+        "properties": {
+          "type": { "type": "string", "const": "FeatureCollection" },
+          "dataset": { "$ref": "#/components/schemas/Id" },
+          "release": { "$ref": "#/components/schemas/Release" },
+          "pinned": { "$ref": "#/components/schemas/HttpsUrl", "description": "Replay this exact page or download, with release fixed." },
+          "metadata": { "$ref": "#/components/schemas/HttpsUrl", "description": "Release-specific catalog entry with source, rights, units, methodology and full-file checksum." },
+          "numberReturned": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "Features in this response only." },
+          "features": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/components/schemas/RegionalFeature" } },
+          "next": { "$ref": "#/components/schemas/Next", "description": "Pinned continuation, null at the end or for a complete download." },
+          "links": {
+            "type": "array", "minItems": 2, "maxItems": 3,
+            "description": "self: pinned. describedby: metadata. next: continuation, only when another page exists.",
+            "items": {
+              "type": "object", "required": ["rel", "href", "type"],
+              "properties": {
+                "rel": { "type": "string", "enum": ["self", "describedby", "next"] },
+                "href": { "$ref": "#/components/schemas/HttpsUrl" },
+                "type": { "type": "string", "enum": ["application/geo+json", "application/json"] }
+              }
+            }
+          }
+        }
+      },
       "Next": {
         "type": ["string", "null"], "format": "uri", "pattern": "^https://api\\.survey28\\.org/v1/",
         "description": "Absolute URL of the next page; null at the end."
@@ -647,6 +749,8 @@
       }
     },
     "headers": {
+      "GeoLinks": { "description": "GeoJSON only. HTTP links for self, describedby and, if present, next. Exposed to browsers.", "schema": { "type": "string" } },
+      "GeoDisposition": { "description": "GeoJSON only. Inline page or complete attachment with a release-specific .geojson filename.", "schema": { "type": "string" } },
       "AcceptRanges": { "schema": { "type": "string", "const": "bytes" } },
       "ContentLength": { "schema": { "type": "integer", "format": "int64", "minimum": 0 } },
       "ETag": { "description": "Strong, opaque object validator. Not a SHA-256 checksum.", "schema": { "type": "string" } },

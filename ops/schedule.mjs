@@ -32,9 +32,10 @@ const sql = query => JSON.parse(output('pscale', ['sql', 'survey28', 'main', '--
 // validated release identifiers are used in read-only scheduling decisions.
 function current(ids) {
   if (!ids.length || !ids.every(id => /^[a-z0-9-]{1,96}$/.test(id))) throw new Error('Invalid intake IDs')
-  const rows = sql(`SELECT d.id,d.release,d.adapter,coalesce(j.verdict='candidate' AND j.failures=0
+  const rows = sql(`SELECT d.id,d.release,d.adapter,r.count,r.sha256,coalesce(j.verdict='candidate' AND j.failures=0
       AND j.lease IS NULL AND j.due>now() AND (j.sent IS NULL OR j.result->>'decision'='shortlist'),false) AS eligible
-    FROM datasets d LEFT JOIN research.jobs j ON (d.id,d.release)=(j.dataset,j.release)
+    FROM datasets d LEFT JOIN releases r ON (d.id,d.release)=(r.dataset,r.release)
+    LEFT JOIN research.jobs j ON (d.id,d.release)=(j.dataset,j.release)
     WHERE d.id IN ('${ids.join("','")}')`)
   return Object.fromEntries(rows.map(row => [row.id, row]))
 }
@@ -47,71 +48,109 @@ function complete(source, job, pins) {
   return Date.now() - Date.parse(job.verified) < 7 * day
 }
 
+function collect(source, job) {
+  const file = join(root, source + '.verified')
+  if (!existsSync(file)) return false
+  job.receipt = JSON.parse(readFileSync(file))
+  job.verified = now()
+  job.status = job.receipt.length ? 'verified' : 'no change'
+  job.failures = 0
+  save(source)
+  rmSync(file)
+  console.log(job.verified, source, job.status, job.receipt.length)
+  return true
+}
+
+function plan(source, job) {
+  const pins = approvals[source]
+  const file = join(root, source + '.json')
+  if (existsSync(file)) {
+    const pending = JSON.parse(readFileSync(file))
+    if (pending.length) {
+      const live = current(pending.map(d => d.id))
+      if (pending.every(d => live[d.id]?.release === d.release)) return 'verify'
+    }
+  } else if (complete(source, job, pins)) return
+  if (pins) {
+    const ids = Object.keys(pins)
+    const live = current(ids)
+    // A reviewed release may already have been promoted by an operator.
+    if (ids.every(id => live[id]?.adapter === source && live[id].sha256 === pins[id][1])) {
+      const rows = ids.map(id => ({ id, release: live[id].release, count: live[id].count }))
+      writeFileSync(file + '.tmp', JSON.stringify(rows))
+      renameSync(file + '.tmp', file)
+      return 'verify'
+    }
+    if (ids.some(id => {
+      const parent = pins[id][0]
+      if (parent === null) return Boolean(live[id]) // including retired IDs
+      return live[id]?.adapter !== 'catalog' || live[id].release !== parent || !live[id].eligible
+    })) {
+      job.status = 'waiting for eligible citations'
+      return
+    }
+  }
+  return 'build'
+}
+
 function tick() {
   if (state.session) {
     if (colab('sessions').includes(`[${state.session}]`)) colab('stop', '-s', state.session)
     delete state.session
   }
+  state.starts = state.starts.filter(ts => Date.now() - Date.parse(ts) < day)
+  const due = { verify: [], build: [] }
+  if (existsSync(join(root, 'STOP'))) return save('paused')
+  if (!sql('SELECT enabled FROM research.control')[0]?.enabled) return save('paused by research control')
   for (const source of [...Object.keys(approvals), 'seismicity', 'catalog']) {
-    if (existsSync(join(root, 'STOP'))) return save('paused')
     const job = state.jobs[source] ??= { failures: 0 }
-    const pins = approvals[source]
-    const file = join(root, source + '.json')
-    const pending = existsSync(file) && JSON.parse(readFileSync(file))
+    collect(source, job)
     if (job.failures >= 2 || (job.failures && Date.now() - Date.parse(job.started) < 3600000)) continue
-    if (!pending && complete(source, job, pins)) continue
-    state.starts = state.starts.filter(ts => Date.now() - Date.parse(ts) < day)
-    if (state.starts.length >= 6) return save('daily limit')
-    if (!sql('SELECT enabled FROM research.control')[0]?.enabled) return save('paused by research control')
-    let verifyOnly = false
-    if (pending?.length) {
-      const live = current(pending.map(d => d.id))
-      verifyOnly = pending.every(d => live[d.id]?.release === d.release)
-    }
-    if (pins && !verifyOnly) {
-      const live = current(Object.keys(pins))
-      if (Object.entries(pins).some(([id, [parent]]) => live[id]?.adapter !== 'catalog' ||
-          live[id].release !== parent || !live[id].eligible)) {
-        job.status = 'waiting for eligible citations'
-        continue
-      }
-    }
-    const usage = colab('usage')
-    const balance = Number(/Current balance: ([\d.]+) compute units/.exec(usage)?.[1])
-    const active = Number(/Active assignments: (\d+)/.exec(usage)?.[1])
-    if (!(balance >= 10 && active < 2)) return save('compute reserve or capacity')
-    state.session = 's28-' + randomBytes(6).toString('hex')
-    job.started = now()
-    state.starts.push(job.started)
-    job.failures++ // Charged before allocation, including interrupted runs.
+    const action = plan(source, job)
+    if (!action) continue
+    job.status = 'queued for ' + action
+    due[action].push(source)
+  }
+  const verifyOnly = due.verify.length > 0
+  const batch = (verifyOnly ? due.verify : due.build).slice(0, 4)
+  if (!batch.length) return save('idle')
+  if (state.starts.length >= 6) return save('daily limit')
+  const usage = colab('usage')
+  const balance = Number(/Current balance: ([\d.]+) compute units/.exec(usage)?.[1])
+  const active = Number(/Active assignments: (\d+)/.exec(usage)?.[1])
+  if (!(balance >= 10 && active < 2)) return save('compute reserve or capacity')
+  if (existsSync(join(root, 'STOP'))) return save('paused')
+  state.session = 's28-' + randomBytes(6).toString('hex')
+  const started = now()
+  state.starts.push(started)
+  for (const source of batch) {
+    const job = state.jobs[source]
+    job.started = started
+    job.failures++
     job.status = verifyOnly ? 'verifying' : 'building'
-    save(source)
-    console.log(job.started, source, job.status, state.session)
-    try {
-      execFileSync(process.execPath, ['ops/refresh.mjs', '--automatic', state.session, '--org', org,
-        ...(verifyOnly ? [] : ['--publish']), source], { stdio: 'inherit' })
-      job.receipt = JSON.parse(readFileSync(file))
-      job.verified = now()
-      job.status = job.receipt.length ? 'verified' : 'no change'
-      job.failures = 0
-      delete state.session
-      save(source)
-      rmSync(file)
-      console.log(job.verified, source, job.status, job.receipt.length)
-    } catch (error) {
-      if (error.status === 75) {
-        // Keep the allocation attempt in the daily budget. Try on a later
-        // tick, not in a loop while the provider has no free CPU capacity.
-        job.failures--
-        job.status = 'waiting for compute'
-        return save(job.status)
-      }
+  }
+  save(batch.join(', '))
+  console.log(started, state.activity, state.session)
+  let failure
+  try {
+    execFileSync(process.execPath, ['ops/refresh.mjs', '--automatic', state.session, '--org', org,
+      ...(verifyOnly ? [] : ['--publish']), ...batch], { stdio: 'inherit' })
+    delete state.session
+  } catch (error) {
+    failure = error
+  }
+  for (const source of batch) {
+    const job = state.jobs[source]
+    if (collect(source, job)) continue
+    if (failure?.status === 75) {
+      job.failures--
+      job.status = 'waiting for compute'
+    } else {
       job.status = job.failures >= 2 ? 'review required' : 'backoff'
-      save(job.status)
-      throw error
     }
   }
-  save('idle')
+  save(!failure ? 'idle' : failure.status === 75 ? 'waiting for compute' : 'batch incomplete')
+  if (failure && failure.status !== 75) throw failure
 }
 
 tick()

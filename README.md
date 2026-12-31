@@ -16,6 +16,12 @@ For reproducible analysis, save the dataset ID and release. Request `/v1/dataset
 
 To [find copper assays in a region](https://survey28.org/data/catalog?bbox=-120,35,-115,40&assay=Cu), query `/v1/datasets?bbox=-120,35,-115,40&symbol=Cu`. `matched` counts regional records with that element touching or overlapping the box, not mentions in a title. Use either record filter or both. `count` and the GeoParquet file describe the whole release. Pass the same filters with `dataset` and `release` to `/v1/observations` to inspect the matching records.
 
+## Open a map layer
+
+[Download regional drilling coverage as GeoJSON](https://api.survey28.org/v1/observations?dataset=nt-drilling&release=58507515731c17fa&format=geojson&download=true) for QGIS or ArcGIS Pro. Use **Add Vector Layer** in QGIS or **JSON To Features** with polygon geometry in ArcGIS Pro. Features are whole WGS84 cells, not sites. `s28_metadata` links to field definitions and units. Two elements in a cell or a drillhole need not come from the same sample.
+
+Set `format=geojson` on one dataset’s observation query. Follow `next` until null or add `download=true` for one complete file of up to 1,000 matches. A download cannot include `limit` or `cursor`. Narrow larger selections or use GeoParquet. See the [API guide](https://survey28.org/data/api) for Python and DuckDB examples.
+
 ## Trace evidence through time
 
 [Québec GM 62155](https://survey28.org/data/catalog?reference=sigeom%3AGM+62155) connects a disclosure cohort to rock assays by full document number. Follow any observation’s `references` with `reference` on datasets or observations. Keys distinguish SIGÉOM documents, BCGS and Yukon sample histories, Gard studies and local map legends. Group membership does not attribute every method to every document, and a local map code is not a global formation ID. Follow each release separately for citation.
@@ -46,6 +52,11 @@ Filter [assays by element](https://api.survey28.org/v1/observations?dataset=glob
 | Adapter | What it provides |
 | --- | --- |
 | `catalog` | DataCite publisher deposits and government CKAN catalogs in Australia, Canada, Ireland and the United States. Registry metadata only. |
+| `boreal` | Natural Resources Canada national models of magmatic nickel, flake graphite and Mississippi Valley-type lead-zinc prospectivity. Quartiles of relative scores, not discoveries or measurements. Contains information licensed under the Open Government Licence – Canada. |
+| `seismicity` | USGS regional earthquake counts, magnitude families and focal depths. Only USGS-reviewed locations and magnitudes. |
+| `latitudes` | [Skaergaard, East Greenland](https://doi.org/10.5066/p91ovg7g). USGS airborne total and ground vertical magnetic fields and four gravity reductions, with separate spatial support. |
+| `porphyry` | USGS Arizona whole-rock ICP-OES analyses by field season, unit age and element. Reporting limits and quartile bounds, not paired samples. |
+| `nordic` | [Swedish rock chemistry](https://api.sgu.se/oppnadata/bergartskemi/ogc/features/v1/collections/bergartskemi), Geological Survey of Sweden (SGU), CC0. Analytical methods, laboratory and grinding vessel labels, sample context and reporting bounds. |
 | `minerals` | Geoscience Australia metal inventories, USGS Alaska Resource Data File and a global porphyry copper compilation. Record counts, not reserves. |
 | `mrds` | [Global USGS mineral reports](https://survey28.org/data/catalog?dataset=global-mrds). Compare reported commodities, combinations, development status and record quality. Historical reports are not an inventory of operating mines. |
 | `canada` | [Canadian mineral inventories](https://survey28.org/data/catalog?topic=Mining&region=Canada) from Yukon, Québec, Nova Scotia, New Brunswick and Natural Resources Canada. Regional deposit models, selected grades and tonnage medians, work history and project stages. |
@@ -104,7 +115,7 @@ Apply `research/schema.sql` once after `schema.sql`. Use a separate uncached Hyp
 
 For local agent review on a Mac, sign into your personal Codex subscription in `omp`, deploy the research Worker, then run `node research/install.mjs` from this directory. It installs `org.survey28.research` at login and stores a private claim key under `~/Library/Application Support/Survey28/Research` and as the Worker's `RESEARCH_KEY` secret. Reinstall after changing the local reviewer. No Cloudroom credits, GitHub access or data downloads are required for review.
 
-The Mac checks for work every 15 minutes while awake. At most two candidates every six hours go to separate tool-free GPT-6.3 Astra xhigh sessions. The director rechecks the citation and licence and records a `shortlist` or `hold` with the next verification step. A shortlist is a lead for a remote sample audit, not permission to publish. No machine or database credentials go to the models. Check `reviews.log` in the installation folder and `SELECT dataset,release,result FROM research.jobs WHERE received IS NOT NULL ORDER BY received DESC LIMIT 20`. Never log the private token column.
+The Mac checks for work every 15 minutes while awake. At most two candidates every six hours go to separate tool-free GPT-6.3 Astra xhigh sessions. When both queues have work, one reviews chemistry and the other reviews geographic coverage. The director rechecks the citation and licence and records a `shortlist` or `hold` with the next verification step. A shortlist is a lead for a remote sample audit, not permission to publish. No machine or database credentials go to the models. Check `reviews.log` in the installation folder and `SELECT dataset,release,result FROM research.jobs WHERE received IS NOT NULL ORDER BY received DESC LIMIT 20`. Never log the private token column.
 
 `agent_dispatch` indicates whether assignments are enabled, not whether the Mac is online. Check `last_dispatch`, `in_review` and `reviewed` for activity. An expired assignment gets one more attempt. After three batches with no receipts, fix the local problem and reset `research.control.dispatch_errors` to zero. Remove the Worker secret to stop new assignments, or use `UPDATE research.control SET enabled=false` to pause screening too. Restore `enabled=true` to resume. Pause does not cancel work already sent.
 
@@ -132,9 +143,9 @@ On a signed-in Mac with the prerequisites above and the research schema installe
 
 - Weekly: add new USGS CC0 dataset citations from a rolling 14-day DataCite window, subject to the catalog screens. No observations are inferred. A truncated search or excess comparisons stop the batch.
 - Monthly: rebuild regional USGS seismicity through the last month with a full additional month for review. Exclude other networks and suppress sparse cells. Only changed results are published.
-- Once per approved edition: turn eligible, current catalog IDs into measured releases. Each entry in `ops/approved.json` pairs the exact citation release with the SHA-256 of a reviewed GeoParquet build. A shortlist alone cannot authorize publication. Changes to source permissions, coverage or approved bytes require review.
+- Once per approved edition: each entry in `ops/approved.json` pairs the exact eligible citation release (or `null` for a new ID, never a retired one) with the SHA-256 of a reviewed GeoParquet build. A shortlist alone cannot authorize publication. Changes to source permissions, coverage or approved bytes require review.
 
-Scheduled runs cannot retire other IDs. Each run checks the expected prior versions again at commit and verifies the public API and measured files afterward. A saved receipt lets the next run verify a committed release after interruption. Each job uses a disposable CPU runtime; at most six allocation attempts per rolling day, with no start below ten compute units. A source stops after two unsuccessful runs. Unavailable CPU capacity counts toward the daily limit, not against the source.
+Scheduled runs cannot retire other IDs. Each run checks the expected prior versions again at commit and verifies the public API and measured files afterward. A saved receipt lets the next run verify a committed release after interruption. Up to four sources share a disposable CPU runtime, each with its own publication transaction and verification receipt. A rejected source does not stop the others. The scheduler permits at most six allocation attempts per rolling day, with no start below ten compute units. A source stops after two unsuccessful runs. Unavailable CPU capacity counts toward the daily limit, not against the source.
 
 Check `status.json` and `intake.log` under `~/Library/Application Support/Survey28/Ingestion`. Create `STOP` there to pause new work; remove it to resume. Pausing does not cancel an authorized upload. After investigating a held job, with the agent idle, reset only that source’s `failures` in `status.json` to zero. Keep its receipt. Unload with `launchctl bootout gui/$(id -u)/org.survey28.ingestion` and remove its plist from `~/Library/LaunchAgents` to disable future logins.
 

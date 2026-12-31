@@ -98,20 +98,20 @@ def _check_parents(db, adapter, parents):
                 AND (d.adapter=%s OR (d.adapter='catalog' AND r.count=0))))''', (adapter, adapter)))
     if parents != current:
         raise ValueError('Stale or unapproved parent release')
-    if adapter == 'catalog':
+    if None in parents.values():
         duplicate = db.execute("""SELECT i.dataset FROM incoming i JOIN releases r ON r.region=i.region
             JOIN datasets d ON (d.id,d.release)=(r.dataset,r.release)
-            WHERE trim(regexp_replace(lower(r.title),'[^[:alnum:]]+',' ','g')) =
+            WHERE r.dataset<>i.dataset AND trim(regexp_replace(lower(r.title),'[^[:alnum:]]+',' ','g')) =
                   trim(regexp_replace(lower(i.title),'[^[:alnum:]]+',' ','g')) LIMIT 1""").fetchone()
         if duplicate:
             raise ValueError('Review duplicate title for ' + duplicate[0])
-    elif adapter != 'seismicity':
+    if adapter not in ('catalog', 'seismicity'):
         eligible = dict(db.execute("""SELECT d.id,d.release FROM incoming i JOIN datasets d ON i.dataset=d.id
             JOIN research.jobs j ON (j.dataset,j.release)=(d.id,d.release)
             WHERE d.adapter='catalog' AND j.verdict='candidate' AND j.failures=0
               AND j.lease IS NULL AND j.due>now()
               AND (j.sent IS NULL OR j.result->>'decision'='shortlist')"""))
-        if parents != eligible:
+        if {k: v for k, v in parents.items() if v is not None} != eligible:
             raise ValueError('Citation on hold, expired or awaiting review')
 
 
