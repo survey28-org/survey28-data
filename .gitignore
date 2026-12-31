@@ -9,6 +9,7 @@
 !package.json
 !package-lock.json
 !openapi.json
+!ops/approved.json
 !.gitignore
 !LICENSE
 !.github/workflows/*.yml

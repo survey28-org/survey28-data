@@ -78,7 +78,9 @@ def write_parquet(path, meta, rows):
     return bbox
 
 
-def build(source, work):
+def build(source, work, *, parents=None, records=None):
+    if records is not None and parents is None:
+        raise ValueError('Partial builds must declare the expected parent of every ID')
     if not source.isidentifier():
         raise ValueError('Expected a source module name')
     adapter = import_module('ingest.sources.' + source)
@@ -88,7 +90,7 @@ def build(source, work):
         raise FileExistsError('Use a new workspace for each run; publish the existing manifest separately.')
     now = datetime.now(timezone.utc).isoformat()
     datasets = {}
-    for record in adapter.build(work):
+    for record in adapter.build(work) if records is None else records:
         meta = dict(record)
         rows = list(meta.pop('rows'))
         validate(meta)
@@ -115,6 +117,12 @@ def build(source, work):
     contents = {'source': source, 'adapter_sha256': digest(Path(adapter.__file__)),
                 'recipe': {str(path.relative_to(root)): digest(path) for path in recipe},
                 'datasets': list(datasets.values())}
+    if parents is not None:
+        if parents.keys() != datasets.keys():
+            raise ValueError('Unexpected ID set for scheduled intake')
+        contents['parents'] = parents
+        for path in ('ops/watch.py', 'test/verify.py'):
+            contents['recipe'][path] = digest(root / path)
     tmp = manifest.with_suffix('.tmp')
     tmp.write_bytes(canonical(contents))
     tmp.replace(manifest)

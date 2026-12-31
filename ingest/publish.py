@@ -84,6 +84,37 @@ class Archive:
         print(f'Archived manifests/{sha}: {len(originals)} publisher files', flush=True)
 
 
+def _check_parents(db, adapter, parents):
+    # Called under the same advisory lock as the pointer switch. A reviewed
+    # citation can have been put on hold or superseded since the build started.
+    if not db.execute('SELECT enabled FROM research.control').fetchone()[0]:
+        raise ValueError('Intake paused')
+    current = dict(db.execute('''SELECT i.dataset,d.release FROM incoming i
+        LEFT JOIN datasets d ON d.id=i.dataset
+        LEFT JOIN releases r ON (r.dataset,r.release)=(d.id,d.release)
+        WHERE i.retrieved > coalesce(d.refreshed,'-infinity'::timestamptz) AND (
+            (d.id IS NULL AND (%s='catalog')=(i.count=0))
+            OR (i.count>0 AND i.source=r.source AND i.license_url=r.license_url
+                AND (d.adapter=%s OR (d.adapter='catalog' AND r.count=0))))''', (adapter, adapter)))
+    if parents != current:
+        raise ValueError('Stale or unapproved parent release')
+    if adapter == 'catalog':
+        duplicate = db.execute("""SELECT i.dataset FROM incoming i JOIN releases r ON r.region=i.region
+            JOIN datasets d ON (d.id,d.release)=(r.dataset,r.release)
+            WHERE trim(regexp_replace(lower(r.title),'[^[:alnum:]]+',' ','g')) =
+                  trim(regexp_replace(lower(i.title),'[^[:alnum:]]+',' ','g')) LIMIT 1""").fetchone()
+        if duplicate:
+            raise ValueError('Review duplicate title for ' + duplicate[0])
+    elif adapter != 'seismicity':
+        eligible = dict(db.execute("""SELECT d.id,d.release FROM incoming i JOIN datasets d ON i.dataset=d.id
+            JOIN research.jobs j ON (j.dataset,j.release)=(d.id,d.release)
+            WHERE d.adapter='catalog' AND j.verdict='candidate' AND j.failures=0
+              AND j.lease IS NULL AND j.due>now()
+              AND (j.sent IS NULL OR j.result->>'decision'='shortlist')"""))
+        if parents != eligible:
+            raise ValueError('Citation on hold, expired or awaiting review')
+
+
 def load(db, work, manifest):
     datasets = manifest['datasets']
     adapter = manifest['source']
@@ -100,6 +131,8 @@ def load(db, work, manifest):
                               d['count'], d['bbox'], d['file'], d['bytes'], d['sha256']))
     # Serialize the ownership check and pointer switch across publishers.
     db.execute("SELECT pg_advisory_xact_lock(hashtext('survey28.publish'))")
+    if 'parents' in manifest:
+        _check_parents(db, adapter, manifest['parents'])
     # A measured edition takes over its exact registry ID and keeps the old
     # metadata release addressable. Later harvests must not downgrade it or
     # append unrelated registry versions to its history.
@@ -137,6 +170,10 @@ def load(db, work, manifest):
         ON CONFLICT (id) DO UPDATE SET adapter=excluded.adapter,
             release=excluded.release, refreshed=excluded.refreshed
         WHERE current.refreshed < excluded.refreshed''', (adapter,)).rowcount
+    if 'parents' in manifest:
+        if changed != len(datasets):
+            raise ValueError('Scheduled pointer switch incomplete')
+        return len(inserted), changed, 0
     # Each adapter emits one complete snapshot. A null pointer retires a
     # dataset from search without breaking citations to immutable releases.
     retired = db.execute('''UPDATE datasets d SET release=NULL, refreshed=%s

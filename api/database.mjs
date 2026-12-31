@@ -11,11 +11,12 @@ function metadata(sql) {
 }
 
 function facets(sql) {
-  // One seek per element in observation_symbol. A DISTINCT over all assays
-  // can scan the whole table. Check the current release before taking a hit.
+  // Seek the next element in observation_symbol. Check the pointer with a
+  // scalar lookup: a join can scan and sort every dataset on each iteration.
   const next = after => sql`select o.properties->>'symbol' as symbol
-    from observations o join datasets c on (c.id, c.release) = (o.dataset, o.release)
+    from observations o
     where o.properties ? 'symbol' ${after ? sql`and o.properties->>'symbol' > a.symbol` : sql``}
+      and o.release = (select c.release from datasets c where c.id = o.dataset)
     order by o.properties->>'symbol' limit 1`;
   return sql`with recursive assays as (
       (${next(false)})

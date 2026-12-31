@@ -122,9 +122,21 @@ node ops/refresh.mjs --publish --org "$PLANETSCALE_ORG" airborne
 
 Run one publishing command at a time. Each invocation rotates the upload token and obtains a short-lived database role, with no account credentials in the compute job. It streams approved originals to private R2 blocks and records their order in a private manifest. Source files with unsuitable redistribution terms or sensitive content need not be retained. The manifest includes the recipe hash, source attribution, release IDs, file checksums and observation counts. Record the manifest key printed by each run.
 
-Each adapter is a **complete snapshot**. The loader stages its records, uploads immutable artifacts, then commits the index and current pointers together. Missing IDs leave current search; pinned history remains readable. An incomplete catalog harvest fails rather than retiring missing publishers. A later run can restore an older release without duplicating its rows. There is no standing VM. Refreshes are operator-triggered; CI checks availability, it does not publish data.
+Manual refreshes are **complete snapshots**. The loader stages records, uploads immutable artifacts, then commits the index and current pointers together. Missing IDs leave current search; pinned history remains readable. An incomplete catalog harvest fails rather than retiring missing publishers. A later run can restore an older release without duplicating its rows. CI checks availability; it does not publish data.
 
 To promote an already reviewed remote build without re-fetching the publisher, use a **trusted, operator-controlled** Colab runtime with this checkout and the pinned requirements installed in `/content`. Run `python -m ingest.release tellus tellus` there. After inspecting the results, use `node ops/refresh.mjs --session "$SESSION" "tellus@$MANIFEST_SHA256"` locally with the full manifest hash printed by the build. Supply multiple `source@hash` pairs for multiple workspaces. The command checks the manifests, adapter, release writer, requirements and derived files without publishing. Attached workspaces cannot contain `raw/`. Add `--publish --org "$PLANETSCALE_ORG"` only after all writers have stopped and you have reviewed the code, rights and outputs. A digest identifies a build, not a trustworthy runtime. The attached session remains yours to stop.
+
+### Scheduled public intake
+
+On a signed-in Mac with the prerequisites above and the research schema installed, run `node ops/install.mjs --org "$PLANETSCALE_ORG"` from a reviewed checkout. This installs `org.survey28.ingestion` at login. It checks every 30 minutes while awake and catches up after sleep. Reinstall to change the approved code. The scheduler never pulls code from a branch, takes publication instructions from a model or runs a full catalog refresh.
+
+- Weekly: add new USGS CC0 dataset citations from a rolling 14-day DataCite window, subject to the catalog screens. No observations are inferred. A truncated search or excess comparisons stop the batch.
+- Monthly: rebuild regional USGS seismicity through the last month with a full additional month for review. Exclude other networks and suppress sparse cells. Only changed results are published.
+- Once per approved edition: turn eligible, current catalog IDs into measured releases. Each entry in `ops/approved.json` pairs the exact citation release with the SHA-256 of a reviewed GeoParquet build. A shortlist alone cannot authorize publication. Changes to source permissions, coverage or approved bytes require review.
+
+Scheduled runs cannot retire other IDs. Each run checks the expected prior versions again at commit and verifies the public API and measured files afterward. A saved receipt lets the next run verify a committed release after interruption. Each job uses a disposable CPU runtime; at most six allocation attempts per rolling day, with no start below ten compute units. A source stops after two unsuccessful runs. Unavailable CPU capacity counts toward the daily limit, not against the source.
+
+Check `status.json` and `intake.log` under `~/Library/Application Support/Survey28/Ingestion`. Create `STOP` there to pause new work; remove it to resume. Pausing does not cancel an authorized upload. After investigating a held job, with the agent idle, reset only that source’s `failures` in `status.json` to zero. Keep its receipt. Unload with `launchctl bootout gui/$(id -u)/org.survey28.ingestion` and remove its plist from `~/Library/LaunchAgents` to disable future logins.
 
 ### Add a publisher
 
