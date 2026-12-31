@@ -70,9 +70,10 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
         WHEN source_id = 'quebec-examine-history' THEN
             ARRAY(SELECT 'sigeom:' || key FROM string_to_table(p->>'document_ids', '; ') AS key)
         WHEN source_id = 'ckan-6cc7468b-c687-4eca-a3ae-cdd1e63d90b4' THEN ARRAY['sigeom:' || (p->>'reports')]
+        WHEN source_id LIKE 'quebec-em-dp%' THEN ARRAY['sigeom:' || (p->>'report')]
         WHEN source_id = 'ckan-3424abc1-8da0-41ee-a14d-d8e82ad9e94f' THEN
             ARRAY(SELECT 'ygs:' || key FROM string_to_table(p->>'reports', '; ') AS key)
-        WHEN source_id = 'ckan-49a73c36-4a25-4be5-b6d1-abd020fb031a' THEN
+        WHEN source_id IN ('ckan-49a73c36-4a25-4be5-b6d1-abd020fb031a', 'ckan-c3dbb093-da74-43ce-af2b-7aeb10bd6aa9') THEN
             ARRAY(SELECT 'bcgs:' || key FROM string_to_table(p->>'reports', '; ') AS key)
         WHEN source_id = 'global-whole-rock-assays' THEN ARRAY['gard:' || (p->>'study')]
         WHEN source_id = 'doi-10-26186-150804' THEN ARRAY['wamex:' || (p->>'reports')]

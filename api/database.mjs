@@ -184,7 +184,7 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
           'medium', o.properties->'medium', 'country', o.properties->'country',
           'reports', o.properties->'reports', 'report_year', o.properties->'report_year',
           'capture', o.properties->'capture', 'method_code', o.properties->'method_code',
-          'source_field', o.properties->'source_field',
+          'source_field', o.properties->'source_field', 'analyte', o.properties->'analyte', 'phase', o.properties->'phase',
           'first_year', o.properties->'first_year', 'last_year', o.properties->'last_year',
           'positions', o.properties->'positions', 'sites', o.properties->'sites',
           'submission_decade', o.properties->'submission_decade', 'collection', o.properties->'collection',
@@ -206,6 +206,15 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
         when o.properties ? 'flown' then jsonb_build_object(
           'component', o.properties->'component', 'channel', o.properties->'channel',
           'flown', o.properties->'flown', 'positions', o.properties->'positions')
+        when o.dataset like 'quebec-em-dp%' then jsonb_strip_nulls(jsonb_build_object(
+          'report', o.properties->'report', 'publication_year', o.properties->'publication_year',
+          'legend', o.properties->'legend', 'positions', o.properties->'positions',
+          'conductance_positions', o.properties->'conductance_positions',
+          'magnetic_positions', o.properties->'magnetic_positions'))
+        when o.properties ? 'paired_positions' and o.properties ? 'susceptibility_positions' then jsonb_build_object(
+          'first_year', o.properties->'first_year', 'last_year', o.properties->'last_year',
+          'density_positions', o.properties->'density_positions', 'susceptibility_positions', o.properties->'susceptibility_positions',
+          'paired_positions', o.properties->'paired_positions')
         when r.topic in ('Drilling', 'Exploration reports') then coalesce((
           select jsonb_object_agg(key, value) from jsonb_each(o.properties)
           where value <> 'null'::jsonb and (key in ('positions', 'sites', 'dated_holes', 'available_year')

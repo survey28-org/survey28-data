@@ -602,7 +602,7 @@
       "Reference": {
         "type": "string", "maxLength": 200,
         "pattern": "^(?:sigeom|ygs|bcgs|gard|usgs|commodity|wamex|legend:[a-z0-9][a-z0-9-]{0,95}):\\S.*$",
-        "description": "sigeom: Québec GM document; ygs: Yukon survey history; bcgs: British Columbia survey history; gard: reference number in the Gard compilation; usgs: Publications Warehouse ID (including prior editions); commodity: USGS commodity chapter; wamex: Western Australian A-number; legend:dataset:code: map-local label, not a global formation ID."
+        "description": "sigeom: Québec GM or DP document; ygs: Yukon survey history; bcgs: British Columbia survey history; gard: reference number in the Gard compilation; usgs: Publications Warehouse ID (including prior editions); commodity: USGS commodity chapter; wamex: Western Australian A-number; legend:dataset:code: map-local label, not a global formation ID."
       },
       "Observation": {
         "type": "object", "required": ["dataset", "release", "id", "bbox", "references", "properties"],
