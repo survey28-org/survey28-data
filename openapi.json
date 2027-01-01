@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Survey 28 Data",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "Free, read-only access to natural resource data. No account or API key. JSON is UTF-8. Both hosts support browser requests from any origin (`Access-Control-Allow-Origin: *`), GET, HEAD and OPTIONS. HEAD has no body. Unsupported methods return 405 `method_not_allowed`.\n\n### Try it\n1. [Find regional drilling data](https://api.survey28.org/v1/datasets?q=drill&indexed=true&limit=2) or [browse links to source catalogs](https://api.survey28.org/v1/datasets?indexed=false&limit=2).\n2. [Inspect a dataset's methodology, fields and source](https://api.survey28.org/v1/datasets/nt-drilling). Save its `id` and `release`.\n3. [Read three regional observations](https://api.survey28.org/v1/observations?dataset=nt-drilling&limit=3) or [search across datasets in a broad Australian bounding box](https://api.survey28.org/v1/observations?bbox=110,-45,155,-10&limit=3). To reproduce results, pass both `dataset` and `release` and follow `next` until null.\n4. [Download a GeoJSON layer](https://api.survey28.org/v1/observations?dataset=nt-drilling&format=geojson&download=true) for QGIS or ArcGIS (up to 1,000 matching polygons).\n5. For bulk analysis use the dataset's GeoParquet `download` URL, not repeated API calls. Compare the complete file's size and SHA-256 with `bytes` and `sha256`.\n\n### Interpret and cite\nIndexed releases contain regional evidence, not precise sites. Read `methodology` before comparing bins. A missing bin does not establish absence. Metadata-only entries point to the publisher; Survey 28 does not host observations or files for them. Indexing is not endorsement or permission to reuse. Cite the original publisher, title, source URL, publication date when known, retrieval date, licence and Survey 28 dataset ID and release. Follow the source's licence and attribution requirements; unknown terms are not an open licence.\n\n### Requests\nUse each documented parameter at most once. Unknown or repeated query parameters on data queries are errors. Filters combine with AND. Unpinned queries use current releases, which can change between requests. `next` is an absolute URL preserving filters and position. GeoJSON also pins the resolved release in `next`; for ordinary JSON specify `release` yourself to keep a fixed version."
   },
   "servers": [{ "url": "https://api.survey28.org" }],
@@ -10,7 +10,7 @@
   "tags": [
     { "name": "Catalog", "description": "Discover current datasets, provenance and release history." },
     { "name": "Observations", "description": "Query regional evidence by dataset or WGS84 area." },
-    { "name": "Downloads", "description": "Retrieve immutable GeoParquet on data.survey28.org." },
+    { "name": "Downloads", "description": "Plan multi-layer exports, open filtered GeoJSON in GIS, or retrieve immutable GeoParquet on data.survey28.org." },
     { "name": "API", "description": "Machine-readable service contract." }
   ],
   "paths": {
@@ -92,6 +92,7 @@
         { "$ref": "#/components/parameters/Reference" },
         { "$ref": "#/components/parameters/Through" },
         { "$ref": "#/components/parameters/BoundingBox" },
+        { "$ref": "#/components/parameters/Relation" },
         { "$ref": "#/components/parameters/Limit" },
         { "$ref": "#/components/parameters/Cursor" }
       ],
@@ -198,11 +199,12 @@
         },
         { "$ref": "#/components/parameters/Release" },
         { "$ref": "#/components/parameters/BoundingBox" },
+        { "$ref": "#/components/parameters/Relation" },
         { "$ref": "#/components/parameters/Through" }
       ],
       "get": {
         "tags": ["Observations"], "operationId": "getTimeline", "summary": "Count newly disclosed reports by year",
-        "description": "One annual series, ordered by first recorded dissemination year. Only supported years are returned. Missing years are not measured zeros. Sums include entire cells touching the box. Not a count of campaigns, discoveries or work done in that year.",
+        "description": "One annual series, ordered by first recorded dissemination year. Only supported years are returned. Missing years are not measured zeros. Sums include entire selected cells. Use relation=interior with bbox to exclude boundary contacts. Not a count of campaigns, discoveries or work done in that year.",
         "responses": {
           "200": {
             "description": "Annual totals, or an empty years array when no cohorts qualify.",
@@ -227,7 +229,7 @@
         { "$ref": "#/components/parameters/Symbol" },
         {
           "name": "bbox", "in": "query", "required": true, "style": "form", "explode": false,
-          "description": "WGS84 west,south,east,north. Up to 10 degrees wide and high. West greater than east crosses the antimeridian. Unlike catalog searches, touching edges alone do not count.",
+          "description": "WGS84 west,south,east,north. Up to 10 degrees wide and high. West greater than east crosses the antimeridian. Always requires positive area, equivalent to relation=interior on a catalog search.",
           "schema": { "$ref": "#/components/schemas/Box" }, "example": [118.5, -26.5, 119, -26]
         },
         {
@@ -286,6 +288,7 @@
         },
         { "$ref": "#/components/parameters/Release" },
         { "$ref": "#/components/parameters/BoundingBox" },
+        { "$ref": "#/components/parameters/Relation" },
         {
           "name": "near", "in": "query", "style": "form", "explode": false,
           "description": "WGS84 longitude,latitude. Select bins within radius_km of the point, measured to the bin itself, not its center. Do not combine with bbox.",
@@ -340,6 +343,49 @@
       },
       "options": {
         "tags": ["Observations"], "operationId": "optionsObservations", "summary": "Preflight a regional search",
+        "responses": { "204": { "$ref": "#/components/responses/Options" } }
+      }
+    },
+    "/v1/exports": {
+      "parameters": [
+        {
+          "name": "datasets", "in": "query", "required": true, "style": "form", "explode": false,
+          "description": "One to twelve distinct indexed dataset IDs in layer order, comma-separated. Use id for current or id@release to pin an edition. Do not repeat an ID, even with a different release.",
+          "schema": {
+            "type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,95}(@[0-9a-f]{16})?$" }
+          },
+          "example": ["us-soil-geochemistry@37106c572f7cbd44", "emag2"]
+        },
+        {
+          "name": "bbox", "in": "query", "required": true, "style": "form", "explode": false,
+          "description": "WGS84 west,south,east,north. Positive width and height required. West greater than east crosses the antimeridian. Use -180,-90,180,90 for the world.",
+          "schema": { "$ref": "#/components/schemas/Box" }, "example": [-124, 38, -122, 40]
+        },
+        { "$ref": "#/components/parameters/Relation" },
+        { "$ref": "#/components/parameters/Symbol" },
+        { "$ref": "#/components/parameters/Reference" },
+        { "$ref": "#/components/parameters/Through" }
+      ],
+      "get": {
+        "tags": ["Downloads"], "operationId": "getExportManifest", "summary": "Plan and pin a regional export across datasets",
+        "description": "[Try two layers](https://api.survey28.org/v1/exports?datasets=us-soil-geochemistry,emag2&bbox=-124,38,-122,40&relation=interior). One JSON manifest, not a ZIP or a background job. All editions resolve in one snapshot. Save pinned to repeat the selection. Filters apply to each layer independently, just as on observations; there is no spatial join. A layer without the requested property has zero matches. Metadata-only releases invalidate the request (400); an unknown ID or edition returns 404. Neither case returns a partial manifest.\n\nOpen each geojson.download in QGIS for a complete filtered layer, or follow geojson.page then next until null. Above 1,000 matches there is no single GeoJSON attachment. For bulk use dataset.download, which accepts single HTTP byte ranges and always contains the entire release. Its bytes and sha256 do not describe the filtered features. Check each layer's licence, units and methodology before combining results.",
+        "responses": {
+          "200": {
+            "description": "All requested layers in order, including zero-match layers. Not cached.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExportManifest" } } }
+          },
+          "400": { "$ref": "#/components/responses/Invalid" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "head": {
+        "tags": ["Downloads"], "operationId": "headExportManifest", "summary": "Check an export selection",
+        "responses": { "200": { "$ref": "#/components/responses/Head" }, "400": { "$ref": "#/components/responses/HeadInvalid" }, "404": { "$ref": "#/components/responses/HeadMissing" }, "503": { "$ref": "#/components/responses/HeadUnavailable" } }
+      },
+      "options": {
+        "tags": ["Downloads"], "operationId": "optionsExportManifest", "summary": "Preflight an export selection",
         "responses": { "204": { "$ref": "#/components/responses/Options" } }
       }
     },
@@ -440,8 +486,8 @@
     "parameters": {
       "Symbol": {
         "name": "symbol", "in": "query",
-        "description": "Exact case-sensitive chemical symbol from /v1/facets. On datasets and observations, match only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
-        "schema": { "type": "string", "pattern": "^[A-Z][a-z]?$" }, "example": "Cu"
+        "description": "Exact case-sensitive chemical symbol from /v1/facets. On datasets, observations and exports, match only records with this properties.symbol. On compare, constrain all assay signals but keep companion maps; requires at least one signal with a symbol field.",
+        "schema": { "$ref": "#/components/schemas/Symbol" }, "example": "Cu"
       },
       "Reference": {
         "name": "reference", "in": "query",
@@ -451,16 +497,21 @@
       "Through": {
         "name": "through", "in": "query",
         "description": "Inclusive cutoff for properties.available_year, the year of first recorded archive dissemination. Only explicit availability qualifies, currently Québec EXAMINE annual cohorts. Other records are excluded, even if sampled or published earlier. This is not a snapshot of past database contents.",
-        "schema": { "type": "integer", "minimum": 1800, "maximum": 2099 }, "example": 1980
+        "schema": { "$ref": "#/components/schemas/Through" }, "example": 1980
       },
       "BoundingBox": {
         "name": "bbox", "in": "query", "style": "form", "explode": false,
-        "description": "WGS84 west,south,east,north. Bins touching the box count. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near or indexed=false.",
+        "description": "WGS84 west,south,east,north. Bins touching the box count by default. South must be less than north. West greater than east crosses the antimeridian. Equal longitudes and 180 to -180 have zero width and are invalid. Do not combine with near or indexed=false.",
         "schema": { "$ref": "#/components/schemas/Box" },
         "examples": {
           "australia": { "summary": "Broad Australian extent", "value": [110, -45, 155, -10] },
           "dateline": { "summary": "Wrap around the Pacific antimeridian", "value": [177, -40, -177, 0] }
         }
+      },
+      "Relation": {
+        "name": "relation", "in": "query",
+        "description": "Requires bbox. intersects includes shared edges and corners, including contact across ±180°. interior requires a positive-area intersection and includes containment or equal boxes. Neither clips the returned cells.",
+        "schema": { "$ref": "#/components/schemas/Relation" }
       },
       "Id": {
         "name": "id", "in": "path", "required": true, "description": "Dataset ID from the catalog.",
@@ -481,6 +532,9 @@
     },
     "schemas": {
       "Id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,95}$" },
+      "Relation": { "type": "string", "enum": ["intersects", "interior"], "default": "intersects" },
+      "Symbol": { "type": "string", "pattern": "^[A-Z][a-z]?$" },
+      "Through": { "type": "integer", "minimum": 1800, "maximum": 2099 },
       "Release": {
         "type": "string", "pattern": "^[0-9a-f]{16}$",
         "description": "Content-derived identifier scoped to the dataset. For indexed releases this is the first 16 hex characters of the file SHA-256. Check the full digest for integrity."
@@ -556,7 +610,7 @@
             "description": "Observation property names mapped to definitions and units."
           },
           "count": { "type": "integer", "minimum": 0, "description": "Number of regional observations, not sites or individual source records." },
-          "matched": { "type": "integer", "minimum": 1, "description": "Only in dataset searches with bbox, symbol, reference or through. Number of regional records satisfying all supplied record filters, including boundary contacts. Count and download still cover the whole release." },
+          "matched": { "type": "integer", "minimum": 1, "description": "Only in dataset searches with bbox, symbol, reference or through. Number of regional records satisfying all supplied record filters, including boundary contacts unless relation=interior. Count and download still cover the whole release." },
           "bbox": { "description": "Extent of the indexed bins, or null for a metadata pointer." },
           "download": { "description": "Immutable derived GeoParquet URL, or null for a metadata pointer." },
           "bytes": { "description": "Complete file size in bytes, or null without a file." },
@@ -581,6 +635,51 @@
             }
           }
         ]
+      },
+      "ExportManifest": {
+        "type": "object", "required": ["bbox", "relation", "pinned", "totals", "layers"],
+        "properties": {
+          "bbox": { "$ref": "#/components/schemas/Box" },
+          "relation": { "$ref": "#/components/schemas/Relation" },
+          "symbol": { "$ref": "#/components/schemas/Symbol" },
+          "reference": { "$ref": "#/components/schemas/Reference" },
+          "through": { "$ref": "#/components/schemas/Through" },
+          "pinned": { "$ref": "#/components/schemas/HttpsUrl", "description": "Replay this manifest with every edition and spatial relation fixed." },
+          "totals": {
+            "type": "object", "required": ["matched", "count", "bytes"],
+            "description": "Sums over all requested layers, even layers with no matches. Records are not unique locations or independent samples.",
+            "properties": {
+              "matched": { "type": "integer", "minimum": 0, "description": "Regional observations satisfying the filters." },
+              "count": { "type": "integer", "minimum": 1, "description": "Observations in the complete releases." },
+              "bytes": { "type": "integer", "format": "int64", "minimum": 1, "description": "Total size of the full GeoParquet files." }
+            }
+          },
+          "layers": {
+            "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/components/schemas/ExportLayer" }
+          }
+        }
+      },
+      "ExportLayer": {
+        "type": "object", "required": ["dataset", "matched", "metadata", "observations", "geojson"],
+        "properties": {
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset", "properties": { "count": { "minimum": 1 } },
+            "description": "Pinned indexed release. Citation, terms, field definitions and complete file URL, size and checksum are independent of the selection."
+          },
+          "matched": { "type": "integer", "minimum": 0, "description": "Exact number of matching records, not limited to a page or attachment." },
+          "metadata": { "$ref": "#/components/schemas/HttpsUrl", "description": "Pinned dataset detail." },
+          "observations": { "$ref": "#/components/schemas/HttpsUrl", "description": "First filtered JSON page. Follow next until null." },
+          "geojson": {
+            "type": "object", "required": ["page", "download"],
+            "properties": {
+              "page": { "$ref": "#/components/schemas/HttpsUrl", "description": "First filtered GeoJSON page. Follow next until null." },
+              "download": {
+                "type": ["string", "null"], "format": "uri", "pattern": "^https://",
+                "description": "Whole filtered FeatureCollection, including an empty collection for zero matches. Null if more than 1,000 match; never a truncated file."
+              }
+            }
+          }
+        }
       },
       "Timeline": {
         "type": "object", "required": ["dataset", "release", "pinned", "years"],

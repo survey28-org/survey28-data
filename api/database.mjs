@@ -40,13 +40,15 @@ function search(sql, q) {
   return sql`and ${text} like lower(${pattern}) escape '!'`;
 }
 
-// The boxes are axis-aligned, so four inclusive comparisons give the exact
-// ST_Intersects result using just the covering index, even for a world query.
-function touches(sql, bbox) {
+// Regional records are rectangles. Both predicates are exact using only the
+// covering index; strict inequalities exclude edge and corner contacts.
+function inBounds(sql, bbox, relation) {
   const [west, south, east, north] = wrap(bbox);
-  const longitude = west < east ? sql`o.west <= ${east} and o.east >= ${west}`
-    : sql`o.west <= ${east} or o.east >= ${west}`;
-  return sql`o.south <= ${north} and o.north >= ${south} and (${longitude})`;
+  const join = west < east ? sql`and` : sql`or`;
+  if (relation === 'interior') {
+    return sql`o.south < ${north} and o.north > ${south} and (o.west < ${east} ${join} o.east > ${west})`;
+  }
+  return sql`o.south <= ${north} and o.north >= ${south} and (o.west <= ${east} ${join} o.east >= ${west})`;
 }
 
 function assay(sql, symbol) {
@@ -67,7 +69,7 @@ function datasets(sql, { filters, after, limit }) {
       select o.dataset, o.release, count(*)::int as matched from observations o
       where true
         ${after ? sql`and o.dataset > ${after[0]}` : sql``}
-        ${bbox ? sql`and ${touches(sql, bbox)}` : sql``}
+        ${bbox ? sql`and ${inBounds(sql, bbox, filters.relation)}` : sql``}
         ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
         ${evidence(sql, filters)}
       group by o.dataset, o.release
@@ -106,17 +108,18 @@ function wrap([west, south, east, north]) {
   return [west, south, east, north];
 }
 
-function intersects(sql, bbox) {
+function intersects(sql, bbox, relation) {
   const [west, south, east, north] = wrap(bbox);
   // Use a line at the seam rather than a degenerate polygon.
   function part(left, right) {
     const shape = left === right
       ? sql`ST_MakeLine(ST_Point(${left}, ${south}, 4326), ST_Point(${left}, ${north}, 4326))`
       : sql`ST_MakeEnvelope(${left}, ${south}, ${right}, ${north}, 4326)`;
-    return sql`ST_Intersects(o.geom, ${shape})`;
+    return relation === 'interior' ? sql`o.geom && ${shape}` : sql`ST_Intersects(o.geom, ${shape})`;
   }
-  if (west < east) return part(west, east);
-  return sql`(${part(west, 180)} or ${part(-180, east)})`;
+  const candidates = west < east ? part(west, east) : sql`(${part(west, 180)} or ${part(-180, east)})`;
+  // For interior searches GiST supplies candidates, not the precise edge test.
+  return relation === 'interior' ? sql`${candidates} and ${inBounds(sql, bbox, relation)}` : candidates;
 }
 
 function nearby(sql, [lon, lat], radius) {
@@ -141,7 +144,7 @@ function observations(sql, { filters, after, limit }) {
   const columns = sql`o.id, json_build_array(o.west, o.south, o.east, o.north) as bbox, o.properties,
     to_json(evidence_keys(o.dataset, o.properties)) as "references"`;
   const matches = sql`
-    ${bbox ? sql`and ${intersects(sql, bbox)}` : sql``}
+    ${bbox ? sql`and ${intersects(sql, bbox, filters.relation)}` : sql``}
     ${near ? sql`and ${nearby(sql, near, radius)}` : sql``}
     ${evidence(sql, filters)}
     ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
@@ -179,7 +182,7 @@ function timeline(sql, { filters }) {
             sum((o.properties->>'reports')::integer) as reports, count(*) as cells
           from observations o
           where (o.dataset, o.release) = (r.dataset, r.release)
-            ${bbox ? sql`and ${touches(sql, bbox)}` : sql``}
+            ${bbox ? sql`and ${inBounds(sql, bbox, filters.relation)}` : sql``}
             ${evidence(sql, filters)}
           group by 1
         ) by_year
@@ -187,8 +190,30 @@ function timeline(sql, { filters }) {
     from releases r where ${selectedRelease(sql, filters)}`;
 }
 
-function compare(sql, { filters: { signals, bbox, symbol } }) {
+function selectedReleases(sql, picks) {
+  return sql`from jsonb_array_elements(${sql.json(picks)}) with ordinality as selection(pick, pos)
+    join releases r on r.dataset = pick->>'dataset'
+      and r.release = coalesce(pick->>'release', (select release from datasets where id = pick->>'dataset'))`;
+}
+
+function exportLayers(sql, { filters }) {
+  const { datasets, bbox, relation, symbol, reference, through } = filters;
   const [w, s, e, n] = bbox;
+  // One snapshot, at most twelve release-scoped counts. Avoid reading even
+  // the bounds index when a box contains the entire unfiltered release.
+  const hits = sql`(select count(*)::int from observations o
+    where (o.dataset, o.release) = (r.dataset, r.release)
+      and ${inBounds(sql, bbox, relation)}
+      ${symbol ? sql`and ${assay(sql, symbol)}` : sql``}
+      ${evidence(sql, filters)})`;
+  const matched = symbol || reference || through || w > e ? hits
+    : sql`case when r.bbox[1] >= ${w} and r.bbox[2] >= ${s} and r.bbox[3] <= ${e} and r.bbox[4] <= ${n}
+        then r.count else ${hits} end`;
+  return sql`select ${metadata(sql)}, ${matched} as matched
+    ${selectedReleases(sql, datasets)} order by pos`;
+}
+
+function compare(sql, { filters: { signals, bbox, symbol } }) {
   // One statement resolves the release pointers and their native cells in the
   // same snapshot. Preserve the dimensions that distinguish records sharing
   // a footprint without copying every measured field into the response.
@@ -248,18 +273,13 @@ function compare(sql, { filters: { signals, bbox, symbol } }) {
         else '{}'::jsonb end) order by o.id)
       from observations o
       where (o.dataset, o.release) = (r.dataset, r.release)
-        and ${intersects(sql, bbox)}
-        and o.north > ${s} and o.south < ${n}
-        ${symbol ? sql`and (not (r.fields ? 'symbol') or o.properties->>'symbol' = ${symbol})` : sql``}
-        and ${w < e ? sql`o.east > ${w} and o.west < ${e}` : sql`(o.east > ${w} or o.west < ${e})`}),
+        and ${intersects(sql, bbox, 'interior')}
+        ${symbol ? sql`and (not (r.fields ? 'symbol') or o.properties->>'symbol' = ${symbol})` : sql``}),
       '{}'::json) as cells
-    from jsonb_array_elements(${sql.json(signals)}) with ordinality as selection(pick, pos)
-    join releases r on r.dataset = pick->>'dataset'
-      and r.release = coalesce(pick->>'release', (select release from datasets where id = pick->>'dataset'))
-    order by pos`;
+    ${selectedReleases(sql, signals)} order by pos`;
 }
 
-const queries = { datasets, dataset, releases, observations, facets, compare, timeline };
+const queries = { datasets, dataset, releases, observations, facets, compare, timeline, exports: exportLayers };
 
 export async function readRows(env, ctx, query) {
   const sql = postgres(env.HYPERDRIVE.connectionString, {

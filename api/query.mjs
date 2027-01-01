@@ -5,6 +5,8 @@ import { invalid, notFound } from './http.mjs';
 export const idPattern = /^[a-z0-9][a-z0-9-]{0,95}$/;
 export const releasePattern = /^[0-9a-f]{16}$/;
 const decimal = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const recordParameters = ['bbox', 'relation', 'symbol', 'reference', 'through'];
+const geojsonLimit = 1000;
 
 function parameters(url, allowed) {
   const values = Object.create(null);
@@ -54,7 +56,7 @@ function catalog(params) {
   return {
     q: text('q', q), topic: text('topic', topic), region: text('region', region),
     indexed: indexed === undefined ? undefined : indexed === 'true',
-    bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol), ...evidence(params),
+    ...recordFilters(params),
   };
 }
 
@@ -86,6 +88,37 @@ function chemicalSymbol(value) {
   return value;
 }
 
+function recordFilters(params) {
+  const bbox = boundingBox(params.bbox);
+  const { relation } = params;
+  if (relation !== undefined && (!bbox || !['intersects', 'interior'].includes(relation))) {
+    invalid('Use relation=intersects or relation=interior with bbox.');
+  }
+  // Omitted and explicit intersects have the same meaning and cursor, including
+  // for URLs issued before relation was introduced.
+  return {
+    bbox, relation: relation === 'interior' ? relation : undefined,
+    symbol: chemicalSymbol(params.symbol), ...evidence(params),
+  };
+}
+
+function exportQuery(params) {
+  const filters = recordFilters(params);
+  if (!filters.bbox) invalid('Supply a bbox for the export.');
+  const picks = params.datasets?.split(',', 13);
+  if (!picks || picks.length > 12) invalid('Choose one to twelve indexed datasets.');
+  const ids = new Set();
+  const datasets = picks.map(pick => {
+    const [dataset, release, extra] = pick.split('@', 3);
+    if (!idPattern.test(dataset) || extra !== undefined) invalid('Use dataset or dataset@release.');
+    if (ids.has(dataset)) invalid('Choose each dataset only once.');
+    ids.add(dataset);
+    return { dataset, release: validateRelease(release) };
+  });
+  filters.relation ??= 'intersects';
+  return { kind: 'exports', filters: { datasets, ...filters } };
+}
+
 function comparison(query) {
   const bbox = boundingBox(query.bbox);
   if (!bbox) invalid('Supply a bbox to compare signals.');
@@ -108,7 +141,7 @@ function comparison(query) {
 }
 
 function observations(params) {
-  const { dataset, release, bbox, near, radius_km, symbol } = params;
+  const { dataset, release, bbox, near, radius_km } = params;
   if (dataset !== undefined && !idPattern.test(dataset)) invalid('Invalid dataset ID.');
   if (release !== undefined && !dataset) invalid('release requires dataset.');
   if (bbox !== undefined && near !== undefined) invalid('Use either bbox or near, not both.');
@@ -117,10 +150,7 @@ function observations(params) {
     invalid('Supply dataset, bbox, near, reference or through.');
   }
 
-  const filters = {
-    dataset, release: validateRelease(release), bbox: boundingBox(bbox), symbol: chemicalSymbol(symbol),
-    ...evidence(params),
-  };
+  const filters = { dataset, release: validateRelease(release), ...recordFilters(params) };
   if (near !== undefined) {
     filters.near = coordinates(near, 'near', 2);
     const radius = radius_km ?? '50';
@@ -163,17 +193,18 @@ export function parseQuery(url) {
     return { kind: 'facets', filters: {} };
   }
   if (url.pathname === '/v1/compare') return comparison(parameters(url, ['bbox', 'signals', 'symbol']));
+  if (url.pathname === '/v1/exports') return exportQuery(parameters(url, ['datasets', ...recordParameters]));
   if (url.pathname === '/v1/timeline') {
-    const params = parameters(url, ['dataset', 'release', 'bbox', 'through']);
+    const params = parameters(url, ['dataset', 'release', 'bbox', 'relation', 'through']);
     if (!params.dataset) invalid('Supply an archive dataset.');
     return { kind: 'timeline', filters: observations(params) };
   }
   if (url.pathname === '/v1/datasets') {
-    const params = parameters(url, ['q', 'topic', 'region', 'indexed', 'bbox', 'symbol', 'reference', 'through', 'limit', 'cursor']);
+    const params = parameters(url, ['q', 'topic', 'region', 'indexed', ...recordParameters, 'limit', 'cursor']);
     return list('datasets', catalog(params), params);
   }
   if (url.pathname === '/v1/observations') {
-    const params = parameters(url, ['dataset', 'release', 'bbox', 'near', 'radius_km', 'symbol', 'reference', 'through',
+    const params = parameters(url, ['dataset', 'release', 'near', 'radius_km', ...recordParameters,
       'limit', 'cursor', 'format', 'download']);
     if (params.format !== undefined && params.format !== 'geojson') invalid('Use format=geojson or omit format for JSON.');
     if (params.format && !params.dataset) invalid('GeoJSON requires one dataset.');
@@ -185,7 +216,7 @@ export function parseQuery(url) {
       }
       if (params.download === 'true') {
         if (params.limit !== undefined || params.cursor !== undefined) invalid('Omit limit and cursor for a complete download.');
-        return { kind: 'observations', filters, limit: 1000, download: true };
+        return { kind: 'observations', filters, limit: geojsonLimit, download: true };
       }
     }
     return list('observations', filters, params);
@@ -250,6 +281,37 @@ function comparisonResult(url, filters, data) {
   return { bbox, pinned: url.href, signals, overlaps: overlaps(bbox, signals) };
 }
 
+function exportManifest(url, { datasets, ...selection }, data) {
+  if (data.length !== datasets.length) notFound('Dataset or release not found.');
+  // Build every link from the same normalized filters, never from an unpinned
+  // catalog query or a cursor that reflects only part of the selection.
+  url.search = '';
+  for (const [name, value] of Object.entries(selection)) {
+    if (value !== undefined) url.searchParams.set(name, value);
+  }
+  const filters = url.searchParams.toString();
+  const totals = { matched: 0, count: 0, bytes: 0 };
+  const layers = data.map(({ matched, ...dataset }) => {
+    const { id, release, count, bytes } = dataset;
+    if (!count) invalid(`${id}@${release} is metadata only. Choose indexed releases.`);
+    totals.matched += matched;
+    totals.count += count;
+    totals.bytes += bytes;
+    const metadata = `${url.origin}/v1/datasets/${id}?release=${release}`;
+    const observations = `${url.origin}/v1/observations?dataset=${id}&release=${release}&${filters}`;
+    const geojson = `${observations}&format=geojson`;
+    return {
+      dataset, matched, metadata, observations,
+      geojson: {
+        page: `${geojson}&limit=200`,
+        download: matched <= geojsonLimit ? `${geojson}&download=true` : null,
+      },
+    };
+  });
+  url.searchParams.set('datasets', data.map(d => `${d.id}@${d.release}`).join(','));
+  return { ...selection, pinned: url.href, totals, layers };
+}
+
 function nextPage(url, kind, filters, limit, data) {
   if (data.length <= limit) return null;
   data.pop();
@@ -312,6 +374,7 @@ export function page(url, query, data) {
   if (filters.format === 'geojson') return featureCollection(url, query, data);
   if (kind === 'facets') return data[0];
   if (kind === 'compare') return comparisonResult(url, filters, data);
+  if (kind === 'exports') return exportManifest(url, filters, data);
   if (kind === 'timeline') {
     const [archive] = data;
     if (!archive) notFound('Dataset or release not found.');
