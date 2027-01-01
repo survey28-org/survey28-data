@@ -1,5 +1,6 @@
 """Build only scheduled public releases. No database credentials during acquisition."""
 from datetime import datetime, timedelta, timezone
+from importlib import import_module
 import json
 import sys
 from pathlib import Path
@@ -43,10 +44,32 @@ def _citations():
             yield row
 
 
-def prepare(source, pins):
+def _survey_ids(pattern, ids):
+    keys = sorted(ids)
+    if (not keys or len(keys) > watch.LOOKUPS or len(keys) != len(set(keys))
+            or any(not release.ID.fullmatch(key) or not re.fullmatch(pattern, key) for key in keys)):
+        raise ValueError('Unexpected survey catalogue or ID')
+    return keys
+
+
+def prepare(source, pins, *, review=False):
     work = Path('work') / source
     records = None
-    if source == 'catalog':
+    surveys = json.loads(Path('ops/surveys.json').read_bytes())
+    if review or source in surveys:
+        pattern = surveys[source]
+        adapter = import_module('ingest.sources.' + source)
+        if review:
+            # Only new products are in scope. Never infer permission to update
+            # a live release, and never treat an API failure as a missing ID.
+            keys = _survey_ids(pattern, adapter.discover())
+            parents = {key: None for key in keys if watch.fetch(watch.SURVEY + key, lookup=True) is None}
+            if not parents:
+                return []
+        else:
+            parents = {key: pins[key][0] for key in _survey_ids(pattern, pins)}
+        records = adapter.build_selected(work, list(parents))
+    elif source == 'catalog':
         records = list(_citations())
         if not records:
             return []
@@ -66,6 +89,12 @@ def prepare(source, pins):
     if ((work / 'raw').exists() or len(datasets) > 40 or sum(d['count'] for d in datasets) > 100000
             or sum(d['bytes'] or 0 for d in datasets) > 32 * 1024**2):
         raise ValueError('Unapproved originals or oversized intake')
+    if review:
+        if any(not d['count'] for d in datasets):
+            raise ValueError('Survey has no regional measurements')
+        # The review runtime receives no publishing credentials. Return only
+        # the citation, method, schema and aggregate release metadata.
+        return datasets
     if source == 'seismicity':
         current, = datasets
         if previous:
@@ -105,4 +134,4 @@ if __name__ == '__main__':
         verify(json.loads(path.read_bytes()))
     else:
         pins = json.loads(Path('ops/approved.json').read_bytes()).get(source)
-        path.write_bytes(release.canonical(prepare(source, pins)))
+        path.write_bytes(release.canonical(prepare(source, pins, review=sys.argv[2:] == ['review'])))

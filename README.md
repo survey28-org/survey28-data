@@ -22,6 +22,21 @@ To [find copper assays in a region](https://survey28.org/data/catalog?bbox=-120,
 
 Set `format=geojson` on one dataset’s observation query. Follow `next` until null or add `download=true` for one complete file of up to 1,000 matches. A download cannot include `limit` or `cursor`. Narrow larger selections or use GeoParquet. See the [API guide](https://survey28.org/data/api) for Python and DuckDB examples.
 
+## Export several layers for one region
+
+[Plan a soil chemistry and magnetic field export](https://api.survey28.org/v1/exports?datasets=us-soil-geochemistry,emag2&bbox=-124,38,-122,40&relation=interior). Supply a WGS84 `bbox` and 1–12 distinct indexed IDs in layer order. Mix `id` for current data with `id@release` for an exact edition. Save the manifest and its `pinned` URL to reproduce the selection.
+
+```sh
+curl -fsS 'https://api.survey28.org/v1/exports?datasets=us-soil-geochemistry@37106c572f7cbd44,emag2&bbox=-124,38,-122,40&relation=interior' > layers.json
+jq -r '.layers[] | [.dataset.id, .matched, .dataset.bytes, .dataset.sha256, .dataset.download] | @tsv' layers.json
+```
+
+- **QGIS:** For each layer with matches, save `geojson.download` and add it as a vector layer. Above 1,000 matches this link is null. Narrow the box, follow `geojson.page` and each `next` until null, or use GeoParquet. A GIS may otherwise load only the first page. `observations` starts the same selection in ordinary JSON.
+- **Bulk analysis:** `dataset.download` accepts HTTP byte ranges and always serves the **full** GeoParquet release. Verify the full file against `dataset.bytes` and `dataset.sha256`, not a range or the GeoJSON. `totals.bytes` and `totals.count` include every full release, even those with zero matches. `matched` counts filtered records, not unique locations.
+- **Scope:** `bbox=west,south,east,north` can cross the antimeridian (west greater than east). On exports, datasets, observations and timelines, `relation=interior` excludes edge and corner contacts; the default `intersects` includes them. Both keep whole cells. Comparisons always require positive area. Use `-180,-90,180,90` for all regions.
+
+Each export layer retains its own publisher, source, dates, licence, method and units. Optional `symbol`, `reference` and `through` apply to every layer independently, as on observations. A companion map without a requested element gets zero matches, not a spatial join. Missing or metadata-only releases fail the request rather than silently dropping a layer.
+
 ## Trace evidence through time
 
 [Québec GM 62155](https://survey28.org/data/catalog?reference=sigeom%3AGM+62155) connects a disclosure cohort to rock assays by full document number. Follow any observation’s `references` with `reference` on datasets or observations. Keys distinguish SIGÉOM documents, BCGS and Yukon sample histories, Gard studies and local map legends. Group membership does not attribute every method to every document, and a local map code is not a global formation ID. Follow each release separately for citation.
@@ -142,6 +157,7 @@ To promote an already reviewed remote build without re-fetching the publisher, u
 On a signed-in Mac with the prerequisites above and the research schema installed, run `node ops/install.mjs --org "$PLANETSCALE_ORG"` from a reviewed checkout. This installs `org.survey28.ingestion` at login. It checks every 30 minutes while awake and catches up after sleep. Reinstall to change the approved code. The scheduler never pulls code from a branch, takes publication instructions from a model or runs a full catalog refresh.
 
 - Weekly: add new USGS CC0 dataset citations from a rolling 14-day DataCite window, subject to the catalog screens. No observations are inferred. A truncated search or excess comparisons stop the batch.
+- Weekly, on a separate CPU without publisher credentials: discover new Norwegian and New Zealand survey products within `ops/surveys.json`. Check public IDs, screen rights, build the regional datasets and retain only compact `review-<source>.json` reports in the intake directory. Review the source, terms, fields, method, coverage and digest before placing a new batch in `ops/approved.json` and reinstalling. A report is not an approval.
 - Monthly: rebuild regional USGS seismicity through the last month with a full additional month for review. Exclude other networks and suppress sparse cells. Only changed results are published.
 - Once per approved edition: each entry in `ops/approved.json` pairs the exact eligible citation release (or `null` for a new ID, never a retired one) with the SHA-256 of a reviewed GeoParquet build. A shortlist alone cannot authorize publication. Changes to source permissions, coverage or approved bytes require review.
 

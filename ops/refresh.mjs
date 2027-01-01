@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 
 const { values, positionals } = parseArgs({ options: {
   publish: { type: 'boolean', default: false }, org: { type: 'string' }, session: { type: 'string' },
-  automatic: { type: 'string' }
+  automatic: { type: 'string' }, review: { type: 'boolean', default: false }
 }, allowPositionals: true })
 const available = readdirSync('ingest/sources').filter(name => /^[a-z]+\.py$/.test(name)).map(n => n.slice(0, -3))
 const staged = values.session !== undefined
@@ -23,8 +23,10 @@ if (!sources.length || (staged && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(values.ses
 const scheduled = values.automatic !== undefined
 const root = join(homedir(), 'Library/Application Support/Survey28/Ingestion')
 const names = sources.map(([name]) => name)
+if (values.review && (!scheduled || values.publish)) throw new Error('Discovery requires a separate, read-only scheduled run')
 if (scheduled) {
-  const allowed = new Set(['seismicity', 'catalog', ...Object.keys(JSON.parse(readFileSync('ops/approved.json')))])
+  const allowed = new Set(values.review ? Object.keys(JSON.parse(readFileSync('ops/surveys.json'))) :
+    ['seismicity', 'catalog', ...Object.keys(JSON.parse(readFileSync('ops/approved.json')))])
   if (process.cwd() !== join(root, 'app') || staged || names.length > 4 ||
       !/^s28-[0-9a-f]{12}$/.test(values.automatic) || names.some(name => !allowed.has(name))) {
     throw new Error('Unexpected scheduled request')
@@ -123,7 +125,7 @@ if (values.publish && process.platform === 'darwin') {
 function prepare(source) {
   if (existsSync(join(root, 'STOP'))) throw new Error('Scheduled intake stopped')
   const receipt = join(root, source + '.json')
-  if (!values.publish) {
+  if (!values.publish && !values.review) {
     colab('upload', [receipt, `/content/${source}.json`])
     return true
   }
@@ -139,7 +141,7 @@ function prepare(source) {
   }
   execute(`from pathlib import Path
 try:
-    run_module('ingest.intake', '${source}')
+    run_module('ingest.intake', '${source}'${values.review ? ", 'review'" : ''})
 except subprocess.CalledProcessError:
     Path('${source}.json').write_text('null')`)
   const path = join(temp, source + '.json')
@@ -148,6 +150,15 @@ except subprocess.CalledProcessError:
   if (!Array.isArray(rows) || rows.length > 40 || rows.some(d =>
     !/^[a-z0-9-]{1,96}$/.test(d.id) || !/^[0-9a-f]{16}$/.test(d.release) ||
     !Number.isSafeInteger(d.count) || d.count < 0)) throw new Error('Invalid scheduled receipt')
+  if (values.review) {
+    if (rows.some(d => !d.count || !/^[a-f0-9]{64}$/.test(d.sha256) || !d.sha256.startsWith(d.release))) {
+      throw new Error('Invalid review metadata')
+    }
+    const report = join(root, `review-${source}.verified`)
+    writeFileSync(report + '.tmp', JSON.stringify(rows), { mode: 0o600 })
+    renameSync(report + '.tmp', report)
+    return false
+  }
   writeFileSync(receipt + '.tmp', JSON.stringify(rows), { mode: 0o600 })
   renameSync(receipt + '.tmp', receipt)
   if (!rows.length) markVerified(source)
@@ -183,7 +194,7 @@ try {
   } else {
     const bundle = join(temp, 'code.zip')
     run('zip', ['-q', bundle, 'requirements.txt', 'ingest/release.py', 'ingest/publish.py', 'ingest/rr2.py',
-      ...(scheduled ? ['ingest/intake.py', 'ops/watch.py', 'ops/approved.json', 'test/verify.py'] : []),
+      ...(scheduled ? ['ingest/intake.py', 'ops/watch.py', 'ops/approved.json', 'ops/surveys.json', 'test/verify.py'] : []),
       ...available.map(name => `ingest/sources/${name}.py`)])
     allocating = true
     colab('new')

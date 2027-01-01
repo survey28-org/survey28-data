@@ -11,6 +11,7 @@ const { values: { org } } = parseArgs({ options: { org: { type: 'string' } } })
 const root = join(homedir(), 'Library/Application Support/Survey28/Ingestion')
 if (!org || process.cwd() !== join(root, 'app')) throw new Error('Use node ops/install.mjs --org ORGANIZATION')
 const approvals = JSON.parse(readFileSync('ops/approved.json'))
+const reviews = Object.keys(JSON.parse(readFileSync('ops/surveys.json'))).map(name => 'review-' + name)
 const status = join(root, 'status.json')
 const state = existsSync(status) ? JSON.parse(readFileSync(status)) : { starts: [], jobs: {} }
 const day = 86400000
@@ -51,12 +52,15 @@ function complete(source, job, pins) {
 function collect(source, job) {
   const file = join(root, source + '.verified')
   if (!existsSync(file)) return false
-  job.receipt = JSON.parse(readFileSync(file))
+  const review = reviews.includes(source)
+  const rows = JSON.parse(readFileSync(file))
+  job.receipt = rows.map(({ id, release, count }) => ({ id, release, count }))
   job.verified = now()
-  job.status = job.receipt.length ? 'verified' : 'no change'
+  job.status = !rows.length ? 'no change' : review ? 'qualified' : 'verified'
   job.failures = 0
   save(source)
-  rmSync(file)
+  if (review) renameSync(file, join(root, source + '.json'))
+  else rmSync(file)
   console.log(job.verified, source, job.status, job.receipt.length)
   return true
 }
@@ -99,21 +103,22 @@ function tick() {
     delete state.session
   }
   state.starts = state.starts.filter(ts => Date.now() - Date.parse(ts) < day)
-  const due = { verify: [], build: [] }
+  const due = { verify: [], build: [], review: [] }
   if (existsSync(join(root, 'STOP'))) return save('paused')
   if (!sql('SELECT enabled FROM research.control')[0]?.enabled) return save('paused by research control')
-  for (const source of [...Object.keys(approvals), 'seismicity', 'catalog']) {
+  for (const source of [...Object.keys(approvals), 'seismicity', 'catalog', ...reviews]) {
     const job = state.jobs[source] ??= { failures: 0 }
     collect(source, job)
     if (job.failures >= 2 || (job.failures && Date.now() - Date.parse(job.started) < 3600000)) continue
-    const action = plan(source, job)
+    const action = reviews.includes(source) ? !complete(source, job) && 'review' : plan(source, job)
     if (!action) continue
     job.status = 'queued for ' + action
     due[action].push(source)
   }
-  const verifyOnly = due.verify.length > 0
-  const batch = (verifyOnly ? due.verify : due.build).slice(0, 4)
-  if (!batch.length) return save('idle')
+  // Never share an acquisition runtime with a survey review.
+  const action = Object.keys(due).find(k => due[k].length)
+  if (!action) return save('idle')
+  const batch = due[action].slice(0, 4)
   if (state.starts.length >= 6) return save('daily limit')
   const usage = colab('usage')
   const balance = Number(/Current balance: ([\d.]+) compute units/.exec(usage)?.[1])
@@ -127,14 +132,15 @@ function tick() {
     const job = state.jobs[source]
     job.started = started
     job.failures++
-    job.status = verifyOnly ? 'verifying' : 'building'
+    job.status = { verify: 'verifying', build: 'building', review: 'qualifying' }[action]
   }
   save(batch.join(', '))
   console.log(started, state.activity, state.session)
   let failure
   try {
-    execFileSync(process.execPath, ['ops/refresh.mjs', '--automatic', state.session, '--org', org,
-      ...(verifyOnly ? [] : ['--publish']), ...batch], { stdio: 'inherit' })
+    const args = action === 'review' ? ['--review', ...batch.map(key => key.slice('review-'.length))] :
+      ['--org', org, ...(action === 'build' ? ['--publish'] : []), ...batch]
+    execFileSync(process.execPath, ['ops/refresh.mjs', '--automatic', state.session, ...args], { stdio: 'inherit' })
     delete state.session
   } catch (error) {
     failure = error

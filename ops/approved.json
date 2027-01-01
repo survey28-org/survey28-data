@@ -1,4 +1,18 @@
 {
+  "northsurvey": {
+    "ngu-losmassedetaljert": [null, "32ed359c37a6b25af256e0c75207a726c0804ecf157a2222b1494b7d48991060"],
+    "ngu-losmasselokalt": [null, "276e39228c282417e62e55cc10f5321b8b103458d10421fbaead8e0c7ad97e66"],
+    "ngu-losmasseregionalt": [null, "602a7ffa9d1e4ce56197b1cde989c568cba703c81f70c00f513bb107f574ea14"],
+    "ngu-maringrense": [null, "51d3efb23e73acf616e9896f6882467397465fd765f12815f25dd254f0d37596"]
+  },
+  "southsurvey": {
+    "gns-nz-gm1-structure": [null, "4ebff61b09a727ae21e1aac66b8af28e947702bb8ec05fd6eaa533043d74679f"],
+    "gns-nz-gm12b-structure": [null, "336ce6fe01a184bb9f76683a253317fc75df8ec7e4beed3007dbcb0b6b88f630"],
+    "gns-nz-gm4-structure": [null, "23bcb8e3bbb7b2b431959f4e49854b4cc577b4da18782d9f55d1fb49a23cb6b0"],
+    "gns-nz-gm5-structure": [null, "48992be39868d7062d15b0c27488e00031a602e770b9c4e1d314577378e6023f"],
+    "gns-nz-gm6-structure": [null, "de9bd1bf3f7a4411522988b21785d94ec35f8926c760c469b552b402cf629c26"],
+    "gns-nz-gm7a-structure": [null, "d2cddbe550b0b9b0b9468c2256ec3600335dcc36212a2320da393f86cc3f3230"]
+  },
   "boreal": {
     "ckan-2b2a4b5f-46bf-b535-bb97-e849f879c21f": ["48e327fdc28d5127", "e372d5864aa2af8d3836f32149f712337c05876a2e4017d786f56725f3b6a380"],
     "ckan-b9c088d0-d514-bca5-afff-89d246b4913e": ["f1f1e07f6b250c4d", "e2006c0dc97b9cfb549509ef23b64763ac3834fc3b2f3aa5237d61d5773d7f07"],

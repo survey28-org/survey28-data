@@ -10,6 +10,7 @@
 !package-lock.json
 !openapi.json
 !ops/approved.json
+!ops/surveys.json
 !.gitignore
 !LICENSE
 !.github/workflows/*.yml

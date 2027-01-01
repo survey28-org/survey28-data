@@ -22,7 +22,7 @@ const staged = mkdtempSync(join(root, 'install-'))
 try {
   const scripts = folder => readdirSync(folder).filter(f => f.endsWith('.py')).map(f => join(folder, f))
   for (const file of ['package.json', 'package-lock.json', 'requirements.txt', 'ops/refresh.mjs', 'ops/schedule.mjs',
-    'ops/approved.json', 'ops/watch.py', 'test/verify.py', 'upload/index.mjs', 'upload/wrangler.jsonc',
+    'ops/approved.json', 'ops/surveys.json', 'ops/watch.py', 'test/verify.py', 'upload/index.mjs', 'upload/wrangler.jsonc',
     ...scripts('ingest'), ...scripts('ingest/sources')]) {
     mkdirSync(join(staged, dirname(file)), { recursive: true })
     copyFileSync(file, join(staged, file))
